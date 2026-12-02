@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.2";
+const APP_VERSION = "1.4.3";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -628,6 +628,7 @@ track.addEventListener("click", e => {
     return;
   }
   if (e.target.closest("input")) return;
+  if (selecting()) return;   // tapping while text is selected (moving the handles) shouldn't hide the buttons
   const now = Date.now();
   if (now - lastTap < 320) {
     clearTimeout(tapTimer); lastTap = 0;
@@ -828,14 +829,21 @@ $("#modeSermons").onclick = () => showTab("sermons");
 
 /* swipe sideways to change tabs: the feeds follow your finger, then glide to the next tab or spring back */
 let drag = null;
+// while text is selected, finger movement adjusts the selection, never swipes between tabs
+function selecting() {
+  const sel = window.getSelection && window.getSelection();
+  return !!sel && sel.rangeCount > 0 && !sel.isCollapsed && track.contains(sel.anchorNode);
+}
 track.addEventListener("touchstart", e => {
-  if (e.touches.length !== 1 || document.querySelector("dialog.sheet[open]")) { drag = null; return; }
+  if (e.touches.length !== 1 || document.querySelector("dialog.sheet[open]") || selecting()) { drag = null; return; }
   const t = e.touches[0];
   drag = { x: t.clientX, y: t.clientY, lastX: t.clientX, lastAt: Date.now(), v: 0, mode: "", top: feed.scrollTop, feed };
 }, { passive: true });
 // not passive: once a swipe is sideways, the feed must not also scroll up or down
 track.addEventListener("touchmove", e => {
   if (!drag || e.touches.length !== 1) return;
+  // a long press that starts selecting text, then drags: let the selection have it
+  if (selecting()) { if (drag.mode === "x") placeTrack(0, 200); drag = null; return; }
   if (drag.mode === "x" && e.cancelable) e.preventDefault();
   const t = e.touches[0], dx = t.clientX - drag.x, dy = t.clientY - drag.y;
   if (!drag.mode) {
