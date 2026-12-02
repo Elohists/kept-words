@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.4";
+const APP_VERSION = "1.4.5";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -647,7 +647,7 @@ function toggleFav(q, force) {
   toast(f ? "Added to favorites" : "Removed from favorites", 1300);
 }
 const quoteText = q => q.x
-  ? [...(q.lead ? [q.lead] : []), q.title === "Introduction" ? q.chapter + " — Introduction" : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
+  ? [...(q.lead ? [q.lead] : []), q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
   : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
   : `“${q.t}”${q.a ? "\n— " + q.a : ""}`;
@@ -1149,7 +1149,7 @@ function renderLibrary() {
   const frag = document.createDocumentFragment();
   for (const q of list.slice(0, libShown)) {
     const b = document.createElement("button"); b.className = "lib-row"; b.dataset.id = q.id;
-    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x ? (q.title === "Introduction" ? q.chapter + " — Introduction" : q.title) : q.s ? q.title : q.t;
+    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x ? (q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title) : q.s ? q.title : q.t;
     const a = document.createElement("span"); a.className = "a";
     a.textContent = (q.x ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
     b.append(t, a); if (isFav(q)) b.insertAdjacentHTML("beforeend", HEART);

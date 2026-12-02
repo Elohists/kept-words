@@ -105,8 +105,8 @@ function parseExcerptText(raw) {
       // (e.g. "“Forty more days and Nineveh will be overturned”" above "The preaching of Jonah…")
       lead = cur && !cur.lines.length ? (cur.lead ? cur.lead + " " : "") + cur.title : "";
       let title = l.slice(4).trim();
-      // "God Helps Introduction" → "Introduction" (the chapter is already named above it)
-      if (/\bintroduction$/i.test(title) && chapter.title && title.toLowerCase().startsWith(chapter.title.toLowerCase())) title = "Introduction";
+      // "God Helps Introduction" → "Chapter Introduction" (the chapter is already named above it)
+      if (/\bintroduction$/i.test(title) && chapter.title && title.toLowerCase().startsWith(chapter.title.toLowerCase())) title = "Chapter Introduction";
       let k = "x " + norm(book.n + " " + chapter.n + " " + l.slice(4));
       const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += " " + n;
       cur = { k, book: book.title, bookN: book.n, chapter: chapter.title, chapterN: chapter.n, title, lead, lines: [], doc };
