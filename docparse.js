@@ -86,5 +86,36 @@ function parseSermonText(raw) {
   }
   return out;
 }
+/* Excerpts docs (sermon books): the Apps Script marks the docs' headings — "# " book (Heading 1),
+   "## " chapter (Heading 2), "### " subsection (Heading 3) — and sends the paragraphs between them.
+   Each subsection becomes one excerpt that knows its book and chapter. Scripture references
+   sit on lines of their own ("Ps 121:1-2"). Chapters with no subsections ("(No link available)") are skipped. */
+// "Ps 121:1-2", "Lk 3: 21-23", "Hos 6:1-3, NASB" (a translation may follow)
+const EXCERPT_REF = /^(?:[1-3]\s?)?[A-Z][a-z]{0,5}\.?\s\d+(?::\s?\d+)?(?:[-–]\d+(?::\d+)?)?(?:[,;]\s?\d+(?::\d+)?(?:[-–]\d+(?::\d+)?)?)*(?:,?\s[A-Z]{2,6})?\s*$/;
+function parseExcerptText(raw) {
+  const lines = String(raw || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\u000b/g, "\n").split("\n")
+    .map(l => l.replace(INVIS, "").replace(/[ \t ]+/g, " ").trim()).filter(Boolean);
+  const out = [], seen = new Map();
+  let book = { n: "", title: "" }, chapter = { n: "", title: "" }, cur = null, doc = 0;
+  const split = (t, re) => { const m = t.match(re); return m ? { n: m[1], title: m[2].trim() } : { n: "", title: t }; };
+  for (const l of lines) {
+    if (/^@@doc \d+$/.test(l)) { doc = Number(l.slice(6)); cur = null; continue; }   // the script marks each doc's start
+    if (l.startsWith("### ")) {
+      let title = l.slice(4).trim();
+      // "God Helps Introduction" → "Introduction" (the chapter is already named above it)
+      if (/\bintroduction$/i.test(title) && chapter.title && title.toLowerCase().startsWith(chapter.title.toLowerCase())) title = "Introduction";
+      let k = "x " + norm(book.n + " " + chapter.n + " " + l.slice(4));
+      const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += " " + n;
+      cur = { k, book: book.title, bookN: book.n, chapter: chapter.title, chapterN: chapter.n, title, lines: [], doc };
+      out.push(cur);
+      continue;
+    }
+    if (l.startsWith("## ")) { chapter = split(l.slice(3).trim(), /^chapter\s+(\d+)\.?\s*(.*)$/i); cur = null; continue; }
+    if (l.startsWith("# ")) { book = split(l.slice(2).trim(), /^(\d+)\.?\s+(.*)$/); chapter = { n: "", title: "" }; cur = null; continue; }
+    if (!cur || /^\(no link available\)$/i.test(l)) continue;
+    cur.lines.push(EXCERPT_REF.test(l) && l.length < 40 ? { r: l, t: "" } : { r: "", t: l });
+  }
+  return out.filter(x => x.lines.some(l => l.t));
+}
 /* DOCPARSE:END */
-if (typeof module !== "undefined") module.exports = { parseDocText, parseSermonText, norm, cleanText, cleanAuthor };
+if (typeof module !== "undefined") module.exports = { parseDocText, parseSermonText, parseExcerptText, norm, cleanText, cleanAuthor };

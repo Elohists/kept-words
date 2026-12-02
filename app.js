@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.3.3";
+const APP_VERSION = "1.4.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -107,7 +107,10 @@ const S = {
   favs: new Set(store.get("favs", [])), // keys
   hidden: new Set(store.get("hidden", [])),
   photos: [],                           // [{id, url}] from IndexedDB
-  mode: ({ all: "quotes" })[store.get("mode", "quotes")] || store.get("mode", "quotes"),
+  mode: ({ all: "quotes", fav: "excerpts" })[store.get("mode", "quotes")] || store.get("mode", "quotes"),
+  excerpts: new Map(),                  // key -> {id, x: true, title, book, bookN, chapter, chapterN, lines, i}
+  xdoc: null,                           // last excerpts answer, kept in IndexedDB: {key, text, hash, names, urls, at}
+  xloading: false, xerror: "",
   sermons: new Map(),                   // key -> {id, s: true, title, topic, lines, i}
   sdoc: null,                           // last sermons doc answer, kept in IndexedDB: {key, text, hash, name, url, at}
   sloading: false, serror: "", snone: false,
@@ -168,7 +171,7 @@ async function refresh(manual) {
     console.warn("refresh", e);
     S.error = errText(e);
     if (manual || !S.quotes.size) toast(S.error, 4200);
-    if (!S.quotes.size) resetTabs(["quotes", "fav"]);
+    if (!S.quotes.size) resetTabs(["quotes"]);
   } finally { S.loading = false; renderSync(); }
 }
 async function addQuote(t, a) {
@@ -202,9 +205,9 @@ function applyQuotes(parsed) {
   const before = new Set(S.quotes.keys());
   S.quotes = new Map(parsed.map((p, i) => [p.k, { id: p.k, t: p.t, a: p.a, i }]));
   updateCount(); saveForNotifications();
-  if (wasEmpty || S.quotes.size === 0) { resetTabs(["quotes", "fav"]); return; }
+  if (wasEmpty || S.quotes.size === 0) { resetTabs(["quotes"]); return; }
   if (openFirst && S.quotes.has(openFirst)) { openOn(openFirst); return; }
-  ["quotes", "fav"].forEach(m => { if (views[m].built) withView(m, () => mergeIntoFeed(before, S.quotes)); });
+  if (views.quotes.built) withView("quotes", () => mergeIntoFeed(before, S.quotes));
   updateDock();
 }
 /* new and removed items slot into the running feed without starting it over */
@@ -270,7 +273,7 @@ async function loadPhotos() {
 /* Each tab (Quotes · Favorites · Sermons) has its own feed — its own cards, shuffle and place — on a
    track that slides sideways, so changing tabs never loses your place. The rest of the code works on
    the "active" feed through feed / cards / deck / current / io; showTab and withView swap those over. */
-const TABS = ["quotes", "fav", "sermons"];
+const TABS = ["quotes", "excerpts", "sermons"];
 if (!TABS.includes(S.mode)) S.mode = "quotes";
 const track = document.createElement("div"); track.id = "track";
 const firstFeed = $("#feed"); firstFeed.parentNode.insertBefore(track, firstFeed);
@@ -278,7 +281,7 @@ const views = {};
 TABS.forEach((m, i) => {
   const el = i === 0 ? firstFeed : document.createElement("main");
   el.className = "feed"; el.dataset.tab = m; el.style.setProperty("--i", i);
-  el.setAttribute("aria-label", { quotes: "Quotes", fav: "Favorites", sermons: "Sermons" }[m]);
+  el.setAttribute("aria-label", { quotes: "Quotes", excerpts: "Excerpts", sermons: "Sermons" }[m]);
   track.appendChild(el);
   const v = views[m] = { m, el, cards: [], deck: [], current: 0, built: false };
   v.io = new IntersectionObserver(entries => onIntersect(v, entries), { root: el, threshold: [.55, .9] });
@@ -301,12 +304,12 @@ function resetTabs(list) { list.forEach(m => { if (views[m].built) withView(m, r
 function realPool() {
   const visible = m => [...m.values()].filter(q => !S.hidden.has(q.id));
   if (S.mode === "sermons") return S.unlocked ? visible(S.sermons) : [];
-  if (S.mode !== "fav") return visible(S.quotes);
-  // one Favorites tab for both; favorite sermons only while Sermons is unlocked
-  return visible(S.quotes).concat(S.unlocked ? visible(S.sermons) : []).filter(isFav);
+  if (S.mode === "excerpts") return visible(S.excerpts);
+  return visible(S.quotes);
 }
-const exampleMode = () => S.mode !== "sermons" && S.quotes.size === 0;
-const getQ = id => S.quotes.get(id) || S.sermons.get(id) || EXAMPLES.find(e => e.id === id);
+const exampleMode = () => S.mode === "quotes" && S.quotes.size === 0;
+const getQ = id => S.quotes.get(id) || S.excerpts.get(id) || S.sermons.get(id) || EXAMPLES.find(e => e.id === id);
+const hasPanel = c => c.type === "sermon" || c.type === "excerpt";
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function drawId() {
   if (!deck.length) {
@@ -356,35 +359,51 @@ function pickFont() {
 }
 const QUOTE_HTML = '<figure class="q"><blockquote class="q-text"></blockquote><figcaption class="q-meta"><span class="q-author"></span><span class="q-no"></span></figcaption></figure>';
 const SERMON_HTML = '<article class="s"><h2 class="s-title"></h2><div class="s-body"></div></article>';
+const EXCERPT_HTML = '<article class="s x"><div class="x-meta"><span class="x-book"></span><span class="x-chapter"></span></div><h2 class="s-title"></h2><div class="s-body"></div></article>';
 function fillCard(c) {
   const q = getQ(c.qid); if (!q) return;
-  const el = c.el, type = q.s ? "sermon" : "quote";
+  const el = c.el, type = q.s ? "sermon" : q.x ? "excerpt" : "quote";
   if (c.type !== type) {
     el.querySelectorAll(".q, .s").forEach(n => n.remove());
     el.classList.toggle("sermon", type === "sermon");
+    el.classList.toggle("excerpt", type === "excerpt");
     if (sermonSizes) el.querySelectorAll(".s").forEach(n => sermonSizes.unobserve(n));
-    el.insertAdjacentHTML("beforeend", type === "sermon" ? SERMON_HTML : QUOTE_HTML);
-    if (type === "sermon" && sermonSizes) { const art = el.querySelector(".s"); art._card = c; sermonSizes.observe(art); }
+    el.insertAdjacentHTML("beforeend", type === "sermon" ? SERMON_HTML : type === "excerpt" ? EXCERPT_HTML : QUOTE_HTML);
+    if (type !== "quote" && sermonSizes) { const art = el.querySelector(".s"); art._card = c; sermonSizes.observe(art); }
     // a card switching between quote and sermon needs the other kind of background
     if (c.type && (c.kind === "paper") !== (type === "sermon")) { releaseBg(c); assignBg(c); if (typeof schedule === "function") schedule(); }
     c.type = type;
   }
   if (q.s) { fillSermon(c, q); return; }
+  if (q.x) { fillExcerpt(c, q); return; }
   const tx = el.querySelector(".q-text");
   tx.textContent = q.t; tx.style.setProperty("--fs", fontSize(q.t) + "px");
   const au = el.querySelector(".q-author"); au.textContent = q.a || ""; au.hidden = !q.a;
   el.querySelector(".q-no").innerHTML = q.ex ? '<span class="tag">Example</span>' : "";
 }
-function fillSermon(c, q) {
+function fillPanel(c, q) {
   const el = c.el;
   el.querySelector(".s-title").textContent = q.title;
   const body = el.querySelector(".s-body"); body.textContent = "";
   for (const l of q.lines) {
     const p = document.createElement("p"); p.className = "s-line";
     if (l.r) { const r = document.createElement("span"); r.className = "ref"; r.textContent = l.r; p.appendChild(r); }
-    p.appendChild(document.createTextNode(l.t));
+    if (l.t) p.appendChild(document.createTextNode(l.t));
     body.appendChild(p);
   }
+}
+// where an excerpt comes from: "Book 5 · Come to the Spirit and the Bride", "Chapter 1 · God Helps"
+const excerptBook = q => (q.bookN ? `Book ${q.bookN} · ` : "") + q.book;
+const excerptChapter = q => (q.chapterN ? `Chapter ${q.chapterN} · ` : "") + q.chapter;
+function fillExcerpt(c, q) {
+  fillPanel(c, q);
+  c.el.querySelector(".x-book").textContent = excerptBook(q);
+  c.el.querySelector(".x-chapter").textContent = excerptChapter(q);
+  fitSermon(c);
+  if (!c.el.isConnected) requestAnimationFrame(() => fitSermon(c));
+}
+function fillSermon(c, q) {
+  fillPanel(c, q);
   fitSermon(c);
   // a card built before it's on the page (e.g. the first one after View in feed) is measured once it is
   if (!c.el.isConnected) requestAnimationFrame(() => fitSermon(c));
@@ -395,7 +414,7 @@ function fillSermon(c, q) {
 const sermonSizes = "ResizeObserver" in window ? new ResizeObserver(entries => {
   for (const e of entries) {
     const c = e.target._card;
-    if (c && c.type === "sermon" && Math.abs((c.fitH || 0) - e.target.clientHeight) > 1) fitSermon(c);
+    if (c && hasPanel(c) && Math.abs((c.fitH || 0) - e.target.clientHeight) > 1) fitSermon(c);
   }
 }) : null;
 function fitSermon(c) {
@@ -412,9 +431,10 @@ function fitSermon(c) {
     return last.getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom - 3;
   };
   body.scrollTop = 0;
-  const MAX = 17.5, MIN = 11.5;
+  // excerpts are running prose: keep them a little larger, and let the longest scroll
+  const MAX = c.type === "excerpt" ? 17 : 17.5, MIN = c.type === "excerpt" ? 12.5 : 11.5;
   if (fits(MAX)) return;
-  if (!fits(MIN)) { art.classList.add("scrolls"); art.classList.remove("at-end"); fits(12.5); body.scrollTop = 0; return; }
+  if (!fits(MIN)) { art.classList.add("scrolls"); art.classList.remove("at-end"); fits(c.type === "excerpt" ? 14 : 12.5); body.scrollTop = 0; return; }
   let lo = MIN, hi = MAX;
   for (let i = 0; i < 7; i++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
   fits(Math.floor(lo * 4) / 4);
@@ -432,7 +452,7 @@ function appendCards(n) {
   for (let i = 0; i < n; i++) {
     const id = drawId(); if (!id) break;
     const c = makeCard(id); cards.push(c); feed.appendChild(c.el); io.observe(c.el);
-    if (c.type === "sermon") fitSermon(c);
+    if (hasPanel(c)) fitSermon(c);
   }
 }
 function introCard(kind) {
@@ -455,6 +475,11 @@ function introCard(kind) {
     fig.innerHTML = `<h1>No favorites yet</h1><p>Double-tap any quote or sermon, or tap the heart below it, to keep it here.</p><div class="row"><button class="btn solid" data-act="all">Show all quotes</button></div>`;
   } else if (kind === "locked") {
     fig.innerHTML = `<h1>Sermons</h1><p>Enter your PIN to open them.</p><div class="row"><button class="btn solid" data-act="unlock">Unlock</button></div>`;
+  } else if (kind === "xloading") {
+    fig.innerHTML = "<h1>Excerpts</h1><p>Opening your sermon books…</p>";
+  } else if (kind === "xerror") {
+    fig.innerHTML = `<h1>Couldn't open your excerpts</h1><p></p><div class="row"><button class="btn solid" data-act="xretry">Try again</button></div>`;
+    fig.querySelector("p").textContent = S.xerror;
   } else if (kind === "sloading") {
     fig.innerHTML = "<h1>Sermons</h1><p>Opening your sermons…</p>";
   } else if (kind === "serror") {
@@ -484,8 +509,8 @@ function resetFeed() {
   let lead = null;
   if (!S.src) lead = "connect";
   else if (S.mode === "sermons") lead = !S.unlocked ? "locked" : S.sermons.size ? null : (S.serror ? "serror" : "sloading");
+  else if (S.mode === "excerpts") lead = S.excerpts.size ? null : (S.xerror ? "xerror" : "xloading");
   else if (!S.quotes.size) lead = S.error ? "error" : "loading";
-  else if (S.mode === "fav" && !realPool().length) lead = "nofav";
   if (lead) { const c = introCard(lead); cards.push(c); feed.appendChild(c.el); io.observe(c.el); }
   if (deck.length && deck[0] === openFirst) { openFirst = null; const first = drawId(); const c = makeCard(first); cards.push(c); feed.appendChild(c.el); io.observe(c.el); }
   if (lead === "connect") appendCards(5);
@@ -565,8 +590,8 @@ function onCurrent() {
   updateDock();
   whenSettled(() => {
     const cc = cards[current];
-    if (cc && cc.type === "sermon" && cc.el.querySelector(".s") && Math.abs((cc.fitH || 0) - cc.el.querySelector(".s").clientHeight) > 1) fitSermon(cc);
-    if (cards.length - current < 4 && cards.some(c => c.qid)) appendCards(cc && cc.type === "sermon" ? 3 : 6);
+    if (cc && hasPanel(cc) && cc.el.querySelector(".s") && Math.abs((cc.fitH || 0) - cc.el.querySelector(".s").clientHeight) > 1) fitSermon(cc);
+    if (cards.length - current < 4 && cards.some(c => c.qid)) appendCards(cc && hasPanel(cc) ? 3 : 6);
     schedule();
   });
 }
@@ -582,8 +607,8 @@ function updateDock() {
   $("#btnMore").disabled = !q || !!q.ex;
 }
 function updateCount() {
-  const n = S.mode === "sermons" ? S.sermons.size : S.quotes.size;
-  $("#btnLibrary").setAttribute("aria-label", `Open your library, ${fmt(n)} ${S.mode === "sermons" ? "sermons" : "quotes"}`);
+  const n = (S.mode === "sermons" ? S.sermons : S.mode === "excerpts" ? S.excerpts : S.quotes).size;
+  $("#btnLibrary").setAttribute("aria-label", `Open your library, ${fmt(n)} ${S.mode}`);
 }
 
 /* ============ gestures and buttons ============ */
@@ -593,7 +618,8 @@ track.addEventListener("click", e => {
   if (act) {
     const a = act.dataset.act;
     if (a === "connect") connect($("#f-connect").value);
-    else if (a === "retry") { S.error = ""; resetTabs(["quotes", "fav"]); refresh(true); }
+    else if (a === "retry") { S.error = ""; resetTabs(["quotes"]); refresh(true); }
+    else if (a === "xretry") { S.xerror = ""; resetTabs(["excerpts"]); refreshExcerpts(true); }
     else if (a === "settings") openSettings();
     else if (a === "all") showTab("quotes");
     else if (a === "unlock") askPin(() => showTab("sermons", 0));
@@ -616,24 +642,19 @@ function toggleFav(q, force) {
   const f = force ?? !isFav(q);
   if (f) S.favs.add(q.id); else S.favs.delete(q.id);
   saveFavs(); updateDock();
-  if (views.fav.built) withView("fav", () => {
-    // the Favorites feed was empty ("No favorites yet"): start it now that there's something in it
-    if (f && cards.every(c => !c.qid)) { resetFeed(); return; }
-    deck = deck.filter(id => id !== q.id);
-    if (f && (!q.s || S.unlocked)) deck.splice(Math.floor(Math.random() * (deck.length + 1)), 0, q.id);
-    if (cards.length - current < 4) appendCards(4);
-  });
   toast(f ? "Added to favorites" : "Removed from favorites", 1300);
 }
-const quoteText = q => q.s
+const quoteText = q => q.x
+  ? [q.title === "Introduction" ? q.chapter + " — Introduction" : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
+  : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
   : `“${q.t}”${q.a ? "\n— " + q.a : ""}`;
 $("#btnFav").onclick = () => { const q = curQuote(); if (q && !isFav(q)) burst(); toggleFav(q); };
 $("#btnShare").onclick = async () => {
   const c = cards[current]; if (!c || !c.qid) return;
   const q = getQ(c.qid);
-  if (!q || !q.s) { sharePicture(c); return; }
-  // sermons are shared as text
+  if (!q || !(q.s || q.x)) { sharePicture(c); return; }
+  // sermons and excerpts are shared as text
   if (navigator.share) { try { await navigator.share({ text: quoteText(q) }); } catch {} return; }
   copyText(quoteText(q));
 };
@@ -740,7 +761,7 @@ $("#btnLibrary").onclick = () => openLibrary();
 $("#btnSettings").onclick = () => openSettings();
 function updateTabs() {
   $("#modeQuotes").setAttribute("aria-pressed", String(S.mode === "quotes"));
-  $("#modeFav").setAttribute("aria-pressed", String(S.mode === "fav"));
+  $("#modeExcerpts").setAttribute("aria-pressed", String(S.mode === "excerpts"));
   $("#modeSermons").setAttribute("aria-pressed", String(S.mode === "sermons"));
   document.body.classList.toggle("unlocked", S.unlocked);
   $("#modeSermons").setAttribute("aria-label", S.unlocked ? "Sermons" : "Sermons, locked");
@@ -789,18 +810,19 @@ function showTab(m, ms = 340) {
     if (!S.unlocked) askPin(() => showTab("sermons", 0));
     else if (!S.sermons.size) refreshSermons(false);
   }
+  if (m === "excerpts" && !S.excerpts.size) refreshExcerpts(false);
 }
 const setMode = m => showTab(m);
 // start a tab's feed over on one quote or sermon (View in feed, notifications)
 function openOn(id) {
   const q = getQ(id); if (!q) return;
-  const tab = q.s ? "sermons" : (S.mode === "fav" && isFav(q) ? "fav" : "quotes");
+  const tab = q.s ? "sermons" : q.x ? "excerpts" : "quotes";
   openFirst = id;
   showTab(tab, 0);
   resetFeed();
 }
 $("#modeQuotes").onclick = () => showTab("quotes");
-$("#modeFav").onclick = () => showTab("fav");
+$("#modeExcerpts").onclick = () => showTab("excerpts");
 $("#modeSermons").onclick = () => showTab("sermons");
 
 /* swipe sideways to change tabs: the feeds follow your finger, then glide to the next tab or spring back */
@@ -858,7 +880,6 @@ function applySermons(parsed) {
     if (!before.size || !S.sermons.size || intro) withView("sermons", resetFeed);
     else withView("sermons", () => mergeIntoFeed(before, S.sermons));
   }
-  if (views.fav.built && before.size) withView("fav", () => mergeIntoFeed(before, S.sermons));
   updateDock();
 }
 async function loadSermonsCache() {
@@ -890,6 +911,50 @@ async function refreshSermons(manual) {
   } finally {
     S.sloading = false; renderSync();
     if (!S.sermons.size) resetTabs(["sermons"]);
+  }
+}
+
+/* ============ Excerpts: subsections of the sermon books (two docs) ============ */
+function applyExcerpts(parsed) {
+  const before = new Set(S.excerpts.keys());
+  S.excerpts = new Map(parsed.map((p, i) => [p.k, { id: p.k, x: true, title: p.title, book: p.book, bookN: p.bookN, chapter: p.chapter, chapterN: p.chapterN, lines: p.lines, doc: p.doc, i }]));
+  updateCount();
+  const xv = views.excerpts;
+  if (!xv.built) return;
+  const intro = (xv === view ? cards : xv.cards).some(c => c.intro);
+  if (!before.size || !S.excerpts.size || intro) withView("excerpts", resetFeed);
+  else withView("excerpts", () => mergeIntoFeed(before, S.excerpts));
+  updateDock();
+}
+async function loadExcerptsCache() {
+  try { const d = await idb.getDoc("excerpts"); if (d && d.text) { S.xdoc = d; applyExcerpts(parseExcerptText(d.text)); } }
+  catch (e) { console.warn("excerpts cache", e); }
+}
+async function refreshExcerpts(manual) {
+  if (!S.src || S.xloading) return;
+  S.xloading = true; renderSync();
+  try {
+    const have = (S.xdoc && S.xdoc.hash) || "";
+    const url = S.src + (S.src.includes("?") ? "&" : "?") + "doc=excerpts&have=" + encodeURIComponent(have);
+    const j = await callScript({}, url);
+    if (j.unchanged && S.xdoc) { S.xdoc.at = Date.now(); idb.putDoc(S.xdoc).catch(() => {}); if (manual) toast("Excerpts are up to date"); }
+    else {
+      const count = S.excerpts.size;
+      S.xdoc = { key: "excerpts", text: j.text || "", hash: j.hash || "", names: j.names || [], urls: j.urls || [], at: Date.now() };
+      try { await idb.putDoc(S.xdoc); } catch (e) { console.warn("couldn't keep excerpts on this phone", e); }
+      applyExcerpts(parseExcerptText(S.xdoc.text));
+      const diff = S.excerpts.size - count;
+      if (manual) toast(count && diff > 0 ? `${fmt(diff)} new excerpt${diff === 1 ? "" : "s"}` : "Excerpts are up to date");
+    }
+    S.xerror = "";
+  } catch (e) {
+    console.warn("excerpts", e);
+    const none = e && e.code === "script" && /excerpts docs/i.test(e.message || "");
+    S.xerror = none ? "Your sermon books aren't connected yet: add their IDs to EXCERPT_DOC_IDS in your Apps Script and deploy a new version." : errText(e).replace(/quotes/g, "excerpts");
+    if (manual) toast(S.xerror, 4500);
+  } finally {
+    S.xloading = false; renderSync();
+    if (!S.excerpts.size) resetTabs(["excerpts"]);
   }
 }
 
@@ -930,10 +995,8 @@ function lockSermons() {
   if (!S.unlocked) return;
   S.unlocked = false; updateTabs();
   $$("dialog.sheet[open]").forEach(d => d.close());
-  // the Sermons feed goes back to its lock screen; Favorites only starts over if it was showing a sermon
+  // the Sermons feed goes back to its lock screen
   resetTabs(["sermons"]);
-  const fv = views.fav, fcards = fv === view ? cards : fv.cards;
-  if (fv.built && fcards.some(c => c.qid && getQ(c.qid) && getQ(c.qid).s)) resetTabs(["fav"]);
 }
 $("#pinPad").addEventListener("click", e => {
   const b = e.target.closest("button[data-k]"); if (!b) return;
@@ -1013,14 +1076,14 @@ let viewing = null;
 function openQuote(q, fromLibrary) {
   viewing = q;
   $("#qvFeed").hidden = !fromLibrary;
-  $("#qvText").textContent = q.s ? quoteText(q) : q.t;
-  $("#qvText").classList.toggle("sermon-view", !!q.s);
-  $("#qvAuthor").textContent = q.s ? "" : (q.a || "");
-  $("#quoteTitle").textContent = q.s ? "This sermon" : "This quote";
+  $("#qvText").textContent = q.s || q.x ? quoteText(q) : q.t;
+  $("#qvText").classList.toggle("sermon-view", !!(q.s || q.x));
+  $("#qvAuthor").textContent = q.s || q.x ? "" : (q.a || "");
+  $("#quoteTitle").textContent = q.s ? "This sermon" : q.x ? "This excerpt" : "This quote";
   $("#qvFav").textContent = isFav(q) ? "Unfavorite" : "Favorite";
   const hide = $("#qvHide"); hide.classList.remove("armed"); hide.textContent = S.hidden.has(q.id) ? "Show in my feed again" : "Hide from my feed";
-  const d = q.s ? S.sdoc : S.doc;
-  const docA = $("#qvDoc"); docA.hidden = !(d && d.url); if (d && d.url) docA.href = d.url;
+  const url = q.x ? (S.xdoc && S.xdoc.urls && S.xdoc.urls[q.doc || 0]) : ((q.s ? S.sdoc : S.doc) || {}).url;
+  const docA = $("#qvDoc"); docA.hidden = !url; if (url) docA.href = url;
   openSheet($("#sheetQuote"));
 }
 $("#qvFav").onclick = () => { toggleFav(viewing); $("#qvFav").textContent = isFav(viewing) ? "Unfavorite" : "Favorite"; };
@@ -1050,23 +1113,26 @@ let libFilter = "all", libShown = 80;
 function openLibrary() { libShown = 80; $("#f-search").value = ""; renderLibrary(); openSheet($("#sheetLibrary")); }
 function renderLibrary() {
   const qs = norm($("#f-search").value);
-  const sermons = S.mode === "sermons" && S.unlocked, word = sermons ? "sermons" : "quotes";
-  $("#libTitle").textContent = sermons ? "Sermons" : "Library";
-  $("#libNoAuthor").hidden = sermons;
-  if (sermons && libFilter === "noa") libFilter = "all";
-  let list = [...(sermons ? S.sermons : S.quotes).values()];
+  const sermons = S.mode === "sermons" && S.unlocked, excerpts = S.mode === "excerpts";
+  const word = sermons ? "sermons" : excerpts ? "excerpts" : "quotes";
+  $("#libTitle").textContent = sermons ? "Sermons" : excerpts ? "Excerpts" : "Library";
+  $("#libNoAuthor").hidden = sermons || excerpts;
+  if ((sermons || excerpts) && libFilter === "noa") libFilter = "all";
+  let list = [...(sermons ? S.sermons : excerpts ? S.excerpts : S.quotes).values()];
   const total = list.length;
   if (libFilter === "fav") list = list.filter(isFav);
   if (libFilter === "noa") list = list.filter(q => !q.a);
-  if (qs) list = list.filter(q => norm(q.s ? q.title + " " + q.lines.map(l => l.r + " " + l.t).join(" ") : q.t + " " + q.a).includes(qs));
+  if (qs) list = list.filter(q => norm(q.x ? [q.book, q.chapter, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
+    : q.s ? q.title + " " + q.lines.map(l => l.r + " " + l.t).join(" ") : q.t + " " + q.a).includes(qs));
   $("#libCount").textContent = qs || libFilter !== "all" ? `${fmt(list.length)} of ${fmt(total)} ${word}` : `${fmt(total)} ${word}, in your doc's order`;
   const box = $("#libList"); box.innerHTML = "";
   if (!list.length) box.innerHTML = `<div class="lib-empty">${total ? "Nothing matches that." : `No ${word} yet.`}</div>`;
   const frag = document.createDocumentFragment();
   for (const q of list.slice(0, libShown)) {
     const b = document.createElement("button"); b.className = "lib-row"; b.dataset.id = q.id;
-    const t = document.createElement("span"); t.className = "t"; t.textContent = q.s ? q.title : q.t;
-    const a = document.createElement("span"); a.className = "a"; a.textContent = (q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
+    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x ? (q.title === "Introduction" ? q.chapter + " — Introduction" : q.title) : q.s ? q.title : q.t;
+    const a = document.createElement("span"); a.className = "a";
+    a.textContent = (q.x ? `Book ${q.bookN} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
     b.append(t, a); if (isFav(q)) b.insertAdjacentHTML("beforeend", HEART);
     frag.appendChild(b);
   }
@@ -1181,9 +1247,17 @@ function renderSync() {
   else if (S.sdoc && S.sdoc.at) st = `Reading “${S.sdoc.name || "your sermons doc"}”. ${fmt(S.sermons.size)} sermons, checked ${ago(S.sdoc.at)}. They update when you open Sermons.`;
   else st = "Your sermons load the first time you open the Sermons tab.";
   $("#sermonNote").textContent = st + " Sermons lock again whenever you leave the app.";
+  let xt;
+  if (S.xloading) xt = "Checking your sermon books…";
+  else if (S.xerror) xt = S.xerror;
+  else if (S.xdoc && S.xdoc.at) xt = `Reading ${(S.xdoc.names || []).map(n => "“" + n + "”").join(" and ") || "your sermon books"}. ${fmt(S.excerpts.size)} excerpts, checked ${ago(S.xdoc.at)}.`;
+  else xt = "Your excerpts load the first time you open the Excerpts tab.";
+  $("#excerptNote").textContent = xt;
+  $("#excerptRefresh").disabled = S.xloading || !S.src;
   $("#sermonRefresh").disabled = S.sloading || !S.src;
 }
 $("#syncNow").onclick = () => refresh(true);
+$("#excerptRefresh").onclick = () => refreshExcerpts(true);
 $("#srcSave").onclick = () => { if (connect($("#f-src").value)) { $("details").open = false; renderSync(); } };
 function syncSettings() {
   $$("[data-bg]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.bg === S.bg)));
@@ -1193,7 +1267,7 @@ function syncSettings() {
   $("#bgNote").textContent = S.bg === "painted" ? "Every quote gets a freshly painted scene: mountains, lakes, oceans, night skies, auroras, misty forests, dunes and clouds."
     : !src ? "Add a few photos below. Until then you'll see painted scenes."
     : S.bg === "mix" ? `About half your quotes show ${src}; the rest get painted scenes.` : `Each quote shows one of ${src}.`;
-  const hidden = [...S.hidden].filter(k => S.quotes.has(k) || S.sermons.has(k)).length;
+  const hidden = [...S.hidden].filter(k => S.quotes.has(k) || S.sermons.has(k) || S.excerpts.has(k)).length;
   $("#hiddenField").hidden = !hidden;
   $("#hiddenNote").textContent = `${fmt(hidden)} item${hidden === 1 ? " is" : "s are"} hidden from your feed on this phone.`;
   const favs = [...S.quotes.values()].filter(isFav).length, au = new Set([...S.quotes.values()].map(q => q.a).filter(Boolean)).size;
@@ -1269,14 +1343,16 @@ loadPhotos().then(() => {
 refresh(false);
 // sermons come from IndexedDB right away; the doc itself is checked when Sermons is unlocked
 loadSermonsCache();
-document.fonts && document.fonts.ready.then(() => cards.forEach(c => { if (c.type === "sermon") fitSermon(c); }));
+// excerpts come from IndexedDB right away; the docs are checked a moment after the quotes
+loadExcerptsCache().then(() => setTimeout(() => refreshExcerpts(false), 2500));
+document.fonts && document.fonts.ready.then(() => eachView(() => cards.forEach(c => { if (hasPanel(c)) fitSermon(c); })));
 
 // check the doc again when the app comes back to the foreground after a while
 window.addEventListener("hashchange", () => { if (takeHashQuote()) openOn(openFirst); });
 navigator.serviceWorker && navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.open) openOn(e.data.open); });
 let lastCheck = Date.now();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && Date.now() - lastCheck > 10 * 60e3) { lastCheck = Date.now(); refresh(false); }
+  if (document.visibilityState === "visible" && Date.now() - lastCheck > 10 * 60e3) { lastCheck = Date.now(); refresh(false); setTimeout(() => refreshExcerpts(false), 2500); }
 });
 let rz;
 window.addEventListener("resize", () => { placeTrack(0, 0); clearTimeout(rz); rz = setTimeout(() => { cards.forEach(c => { if (c.qid) fillCard(c); releaseBg(c); }); schedule(); }, 250); });
@@ -1287,7 +1363,7 @@ track.addEventListener("scroll", e => {
   b.parentElement.classList.toggle("at-end", b.scrollTop + b.clientHeight >= b.scrollHeight - 4);
 }, true);
 // tapping hides the buttons, which gives a sermon's panel more room: fit it again
-if (!sermonSizes) new MutationObserver(() => setTimeout(() => cards.forEach((c, i) => { if (c.type === "sermon" && Math.abs(i - current) <= 2) fitSermon(c); }), 260))
+if (!sermonSizes) new MutationObserver(() => setTimeout(() => cards.forEach((c, i) => { if (hasPanel(c) && Math.abs(i - current) <= 2) fitSermon(c); }), 260))
   .observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {

@@ -39,3 +39,10 @@ If you edit the script later: **Deploy → Manage deployments → ✏️ → Ver
 4. In the app, tap **Sermons** and enter the PIN. It's fixed in the app's code and can't be changed in the app. Sermons lock again whenever you leave the app.
 
 The PIN keeps Sermons private inside the app on that phone. It isn't encryption: anyone who has your connection link can still read the sermons doc through the script.
+
+### 5. Excerpts (the sermon books)
+1. In Apps Script, paste the latest `apps-script/Code.gs` (put your `SERMONS_DOC_ID` back in), and fill in `const EXCERPT_DOC_IDS = [];` with your two sermon-book docs' IDs, each in quotes, separated by a comma: `['first-id', 'second-id']`. Press **Save**.
+2. Choose **testExcerpts** and press **Run** (approve access if asked). The log should list both docs and about 1,300 subsections.
+3. **Deploy → Manage deployments → ✏️ → Version: New version → Deploy.**
+
+The docs need their headings: **Heading 1** for each book ("5. Come to the Spirit and the Bride"), **Heading 2** for each chapter ("Chapter 1. God Helps") and **Heading 3** for each subsection.

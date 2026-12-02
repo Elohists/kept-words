@@ -19,6 +19,8 @@ const DOC_ID = '';
 const CUTOFF = /^\s*longer quotes and father.?s handwritten notes/i;
 // Paste your sermons doc's ID between the quotes. It stays in your Apps Script, never in the app's code.
 const SERMONS_DOC_ID = '';
+// Paste the IDs of your excerpts docs (the sermon books), each between quotes, separated by a comma.
+const EXCERPT_DOC_IDS = [];
 
 function doGet(e) {
   try {
@@ -27,6 +29,7 @@ function doGet(e) {
     // the hourly notification job asks for the phones that turned notifications on
     if (e && e.parameter && e.parameter.action === 'subs') return reply_({ ok: true, subs: subs_() });
     if (e && e.parameter && e.parameter.doc === 'sermons') return reply_(sermons_(e.parameter.have || ''));
+    if (e && e.parameter && e.parameter.doc === 'excerpts') return reply_(excerpts_(e.parameter.have || ''));
     return reply_(readQuotes_());
   } catch (err) { return reply_({ ok: false, error: String(err.message || err) }); }
 }
@@ -39,6 +42,35 @@ function sermons_(have) {
   const hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, text, Utilities.Charset.UTF_8));
   if (have && have === hash) return { ok: true, unchanged: true, hash: hash };
   return { ok: true, hash: hash, name: doc.getName(), url: doc.getUrl(), text: text };
+}
+
+/* ---- excerpts: the sermon-book docs, with their headings marked ----
+   "# " book (Heading 1), "## " chapter (Heading 2), "### " subsection (Heading 3). The text is only
+   rebuilt and sent when the docs have changed since the phone's copy. */
+function excerpts_(have) {
+  const ids = EXCERPT_DOC_IDS.filter(String);
+  if (!ids.length) return { ok: false, error: 'no excerpts docs connected' };
+  const docs = ids.map(function (id) { return DocumentApp.openById(id); });
+  const plain = docs.map(function (d) { return d.getBody().getText(); }).join('\n\u0000\n');
+  const hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, plain, Utilities.Charset.UTF_8));
+  if (have && have === hash) return { ok: true, unchanged: true, hash: hash };
+  const H = DocumentApp.ParagraphHeading, out = [];
+  docs.forEach(function (d, i) {
+    out.push('@@doc ' + i);   // so the app knows which doc each excerpt is in
+    d.getBody().getParagraphs().forEach(function (p) {
+      const t = p.getText().trim(); if (!t) return;
+      const h = p.getHeading();
+      out.push((h === H.HEADING1 ? '# ' : h === H.HEADING2 ? '## ' : h === H.HEADING3 ? '### ' : '') + t.replace(/\n/g, ' '));
+    });
+  });
+  return { ok: true, hash: hash, text: out.join('\n'),
+    names: docs.map(function (d) { return d.getName(); }), urls: docs.map(function (d) { return d.getUrl(); }) };
+}
+
+/** Run this once from the editor (select it and press Run) to approve reading the excerpts docs. */
+function testExcerpts() {
+  const r = excerpts_('');
+  Logger.log(r.ok ? r.names.join(' + ') + ': ' + r.text.split('\n').filter(function (l) { return l.indexOf('### ') === 0; }).length + ' subsections' : r.error);
 }
 
 /** Run this once from the editor (select it and press Run) to approve reading the sermons doc. */
