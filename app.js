@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -359,7 +359,7 @@ function pickFont() {
 }
 const QUOTE_HTML = '<figure class="q"><blockquote class="q-text"></blockquote><figcaption class="q-meta"><span class="q-author"></span><span class="q-no"></span></figcaption></figure>';
 const SERMON_HTML = '<article class="s"><h2 class="s-title"></h2><div class="s-body"></div></article>';
-const EXCERPT_HTML = '<article class="s x"><div class="x-meta"><span class="x-book"></span><span class="x-chapter"></span></div><h2 class="s-title"></h2><div class="s-body"></div></article>';
+const EXCERPT_HTML = '<article class="s x"><div class="x-meta"><span class="x-book"></span><span class="x-chapter"></span></div><p class="x-lead"></p><h2 class="s-title"></h2><div class="s-body"></div></article>';
 function fillCard(c) {
   const q = getQ(c.qid); if (!q) return;
   const el = c.el, type = q.s ? "sermon" : q.x ? "excerpt" : "quote";
@@ -392,13 +392,14 @@ function fillPanel(c, q) {
     body.appendChild(p);
   }
 }
-// where an excerpt comes from: "Book 5 · Come to the Spirit and the Bride", "Chapter 1 · God Helps"
-const excerptBook = q => (q.bookN ? `Book ${q.bookN} · ` : "") + q.book;
+// where an excerpt comes from: the book's name (no number) and "Chapter 1 · God Helps"
+const excerptBook = q => q.book;
 const excerptChapter = q => (q.chapterN ? `Chapter ${q.chapterN} · ` : "") + q.chapter;
 function fillExcerpt(c, q) {
   fillPanel(c, q);
   c.el.querySelector(".x-book").textContent = excerptBook(q);
   c.el.querySelector(".x-chapter").textContent = excerptChapter(q);
+  const ld = c.el.querySelector(".x-lead"); ld.textContent = q.lead || ""; ld.hidden = !q.lead;
   fitSermon(c);
   if (!c.el.isConnected) requestAnimationFrame(() => fitSermon(c));
 }
@@ -645,7 +646,7 @@ function toggleFav(q, force) {
   toast(f ? "Added to favorites" : "Removed from favorites", 1300);
 }
 const quoteText = q => q.x
-  ? [q.title === "Introduction" ? q.chapter + " — Introduction" : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
+  ? [...(q.lead ? [q.lead] : []), q.title === "Introduction" ? q.chapter + " — Introduction" : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
   : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
   : `“${q.t}”${q.a ? "\n— " + q.a : ""}`;
@@ -917,7 +918,7 @@ async function refreshSermons(manual) {
 /* ============ Excerpts: subsections of the sermon books (two docs) ============ */
 function applyExcerpts(parsed) {
   const before = new Set(S.excerpts.keys());
-  S.excerpts = new Map(parsed.map((p, i) => [p.k, { id: p.k, x: true, title: p.title, book: p.book, bookN: p.bookN, chapter: p.chapter, chapterN: p.chapterN, lines: p.lines, doc: p.doc, i }]));
+  S.excerpts = new Map(parsed.map((p, i) => [p.k, { id: p.k, x: true, title: p.title, lead: p.lead, book: p.book, bookN: p.bookN, chapter: p.chapter, chapterN: p.chapterN, lines: p.lines, doc: p.doc, i }]));
   updateCount();
   const xv = views.excerpts;
   if (!xv.built) return;
@@ -1122,7 +1123,7 @@ function renderLibrary() {
   const total = list.length;
   if (libFilter === "fav") list = list.filter(isFav);
   if (libFilter === "noa") list = list.filter(q => !q.a);
-  if (qs) list = list.filter(q => norm(q.x ? [q.book, q.chapter, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
+  if (qs) list = list.filter(q => norm(q.x ? [q.book, q.chapter, q.lead, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
     : q.s ? q.title + " " + q.lines.map(l => l.r + " " + l.t).join(" ") : q.t + " " + q.a).includes(qs));
   $("#libCount").textContent = qs || libFilter !== "all" ? `${fmt(list.length)} of ${fmt(total)} ${word}` : `${fmt(total)} ${word}, in your doc's order`;
   const box = $("#libList"); box.innerHTML = "";
@@ -1132,7 +1133,7 @@ function renderLibrary() {
     const b = document.createElement("button"); b.className = "lib-row"; b.dataset.id = q.id;
     const t = document.createElement("span"); t.className = "t"; t.textContent = q.x ? (q.title === "Introduction" ? q.chapter + " — Introduction" : q.title) : q.s ? q.title : q.t;
     const a = document.createElement("span"); a.className = "a";
-    a.textContent = (q.x ? `Book ${q.bookN} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
+    a.textContent = (q.x ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
     b.append(t, a); if (isFav(q)) b.insertAdjacentHTML("beforeend", HEART);
     frag.appendChild(b);
   }

@@ -96,17 +96,20 @@ function parseExcerptText(raw) {
   const lines = String(raw || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\u000b/g, "\n").split("\n")
     .map(l => l.replace(INVIS, "").replace(/[ \t ]+/g, " ").trim()).filter(Boolean);
   const out = [], seen = new Map();
-  let book = { n: "", title: "" }, chapter = { n: "", title: "" }, cur = null, doc = 0;
+  let book = { n: "", title: "" }, chapter = { n: "", title: "" }, cur = null, doc = 0, lead = "";
   const split = (t, re) => { const m = t.match(re); return m ? { n: m[1], title: m[2].trim() } : { n: "", title: t }; };
   for (const l of lines) {
     if (/^@@doc \d+$/.test(l)) { doc = Number(l.slice(6)); cur = null; continue; }   // the script marks each doc's start
     if (l.startsWith("### ")) {
+      // a subsection heading with no text of its own, directly above another one, is that one's lead-in
+      // (e.g. "“Forty more days and Nineveh will be overturned”" above "The preaching of Jonah…")
+      lead = cur && !cur.lines.length ? (cur.lead ? cur.lead + " " : "") + cur.title : "";
       let title = l.slice(4).trim();
       // "God Helps Introduction" → "Introduction" (the chapter is already named above it)
       if (/\bintroduction$/i.test(title) && chapter.title && title.toLowerCase().startsWith(chapter.title.toLowerCase())) title = "Introduction";
       let k = "x " + norm(book.n + " " + chapter.n + " " + l.slice(4));
       const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n > 1) k += " " + n;
-      cur = { k, book: book.title, bookN: book.n, chapter: chapter.title, chapterN: chapter.n, title, lines: [], doc };
+      cur = { k, book: book.title, bookN: book.n, chapter: chapter.title, chapterN: chapter.n, title, lead, lines: [], doc };
       out.push(cur);
       continue;
     }

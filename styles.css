@@ -352,6 +352,7 @@ body.bare .card.excerpt .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bo
 .x-book { color: var(--gold); }
 .x-chapter { color: var(--paper-dim); }
 .card.excerpt .s-title { color: var(--paper); font-size: 1.45em; }
+.x-lead { margin: .2em 0 -.15em; text-align: center; font: italic 400 1.02em/1.3 var(--f-serif); color: var(--gold); text-wrap: balance; }
 .card.excerpt .s-body { border-top-color: rgba(255, 255, 255, .14); gap: .62em; }
 .card.excerpt .s-line { color: var(--paper); line-height: 1.45; }
 .card.excerpt .s-line .ref { background: rgba(243, 207, 142, .16); color: var(--gold); }
