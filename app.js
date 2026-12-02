@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.3";
+const APP_VERSION = "1.4.4";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -1015,8 +1015,18 @@ $("#pinPad").addEventListener("click", e => {
   if (pinDigits.length === PIN_LENGTH) setTimeout(pinEntered, 120);
 });
 $("#sermonRefresh").onclick = () => { if (!S.unlocked) { askPin(() => refreshSermons(true)); return; } refreshSermons(true); };
-// lock Sermons whenever the app goes to the background (this also hides them from the app switcher)
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") lockSermons(); });
+// Sermons stay unlocked through quick trips to other apps, and lock again once the app has been in the
+// background longer than LOCK_AFTER (turning the screen off for a while counts), or when it's fully closed
+// (nothing carries over between launches). iPhones give web apps the same signal for "screen off" and
+// "switched apps", so the time away is what decides. While in the background, Sermons are covered.
+const LOCK_AFTER = 2 * 60e3;
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); document.body.classList.add("covered"); return; }
+  if (S.unlocked && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) lockSermons();
+  hiddenAt = 0;
+  document.body.classList.remove("covered");
+});
 
 /* ============ sheets ============ */
 /* panels open inside the stage (not as built-in modal dialogs, which iPhones pin to the screen and cut off) */
@@ -1255,7 +1265,7 @@ function renderSync() {
   else if (S.serror) st = S.serror;
   else if (S.sdoc && S.sdoc.at) st = `Reading “${S.sdoc.name || "your sermons doc"}”. ${fmt(S.sermons.size)} sermons, checked ${ago(S.sdoc.at)}. They update when you open Sermons.`;
   else st = "Your sermons load the first time you open the Sermons tab.";
-  $("#sermonNote").textContent = st + " Sermons lock again whenever you leave the app.";
+  $("#sermonNote").textContent = st + ` Sermons lock again when the app has been closed, or in the background for more than ${Math.round(LOCK_AFTER / 60e3)} minutes.`;
   let xt;
   if (S.xloading) xt = "Checking your sermon books…";
   else if (S.xerror) xt = S.xerror;
