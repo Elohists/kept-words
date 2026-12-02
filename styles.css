@@ -344,7 +344,7 @@ body.bare .card.sermon .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bot
   top: calc(env(safe-area-inset-top, 0px) + 72px); bottom: calc(env(safe-area-inset-bottom, 0px) + 90px);
   display: flex; flex-direction: column; gap: .45em;
   padding: 1em 1.1em 1em; font-size: var(--ss, 16px); border-radius: 22px;
-  background: rgba(10, 11, 16, .66); border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(8, 9, 13, .8); border: 1px solid rgba(255, 255, 255, .08);
 }
 body.bare .card.excerpt .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bottom: calc(env(safe-area-inset-bottom, 0px) + 18px); }
 .x-meta { display: flex; flex-direction: column; align-items: center; gap: .15em; text-align: center; }
