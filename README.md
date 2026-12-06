@@ -9,7 +9,7 @@ A home-screen web app for iPhone that shows the quotes you keep, one at a time, 
 - **The app** (`index.html`, `app.js`, `styles.css`, `painter.js`, `docparse.js`) is a static site hosted on GitHub Pages. It contains no quotes and no private links.
 - **The Google Doc** is the master list. Everything from the heading "Longer Quotes and Father's Handwritten Notes and Letters" down is never sent anywhere.
 - **The Apps Script** (`apps-script/Code.gs`) lives inside the Google Doc. It reads the quotes section, adds quotes from the app's + button, and keeps the list of phones that turned on hourly quotes. Its web app link is private and is pasted into the app once.
-- **Bible verses** (`bible.js`, `bible/bsb.json`): tapping a scripture reference on a sermon or excerpt opens a bubble with the verses from the Berean Standard Bible (public domain), with a link to the NIV on Bible Gateway. The Bible text downloads once (about 1.2 MB) and stays on the phone for offline reading.
+- **Bible verses** (`bible.js`, `bible/bsb.json`): tapping a scripture reference on a sermon or excerpt opens a bubble with the verses from the Berean Standard Bible (public domain), with a "Read in NIV" link that opens the passage in the YouVersion Bible app (or bible.com if the app isn't installed). The Bible text downloads once (about 1.2 MB) and stays on the phone for offline reading.
 - **The hourly job** (`.github/workflows/hourly-quote.yml` + `scripts/notify.cjs`) runs on GitHub every hour and sends a push notification with a random quote.
 - **Offline:** the service worker (`sw.js`) keeps the app's files, and the app keeps the last copy of the quotes on the phone. Quotes added offline wait on the phone and go to the doc once it's back online.
 

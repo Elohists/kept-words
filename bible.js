@@ -16,6 +16,10 @@ const BOOK_ABBR = ("ge gen gn|ex exo exod|lev le lv|nu num nm|dt deut de|jos jos
   "mic mi|na nah|hab|zep zeph|hag hg|zec zech|mal|mt matt mat|mk mar mrk|lk lu luk|jn jh joh jhn|ac act|ro rom rm|" +
   "1co 1cor|2co 2cor|gal ga|eph|php phil pp|col|1th 1thess 1thes|2th 2thess 2thes|1ti 1tim|2ti 2tim|tit|phm philem phlm|heb|" +
   "jas jam jm|1pe 1pet 1pt|2pe 2pet 2pt|1jn 1jo 1jh|2jn 2jo 2jh|3jn 3jo 3jh|jud|rev re rv revelations").split("|");
+// the book codes YouVersion uses in its links ("HAG.1.4-9")
+const USFM = ("GEN EXO LEV NUM DEU JOS JDG RUT 1SA 2SA 1KI 2KI 1CH 2CH EZR NEH EST JOB PSA PRO ECC SNG ISA JER LAM EZK DAN HOS JOL " +
+  "AMO OBA JON MIC NAM HAB ZEP HAG ZEC MAL MAT MRK LUK JHN ACT ROM 1CO 2CO GAL EPH PHP COL 1TH 2TH 1TI 2TI TIT PHM HEB JAS 1PE " +
+  "2PE 1JN 2JN 3JN JUD REV").split(" ");
 const BOOK_INDEX = (() => {
   const m = {};
   BIBLE_BOOKS.forEach((n, i) => { m[n.toLowerCase().replace(/[\s.]/g, "")] = i; BOOK_ABBR[i].split(" ").forEach(a => { m[a] = i; }); });
@@ -93,7 +97,15 @@ function passagesFor(raw, bible) {
   return alt.length && alt.every(p => versesOf(bible, p).length) ? alt : main;
 }
 
-if (typeof module !== "undefined") module.exports = { parseRefs, passagesFor, refLabel, versesOf, bookOf, BIBLE_BOOKS };
+/* a passage as YouVersion writes it: "HAG.1.4-9", "PSA.23"; a passage running into the next chapter opens its first chapter */
+function usfmRef(p, vs) {
+  const base = USFM[p.b] + "." + p.c;
+  if (!p.v || p.c2 !== p.c) return base;
+  const last = p.open || p.v2 >= 999 ? (vs && vs.length ? vs[vs.length - 1].v : p.v) : p.v2;
+  return base + "." + p.v + (last > p.v ? "-" + last : "");
+}
+
+if (typeof module !== "undefined") module.exports = { parseRefs, passagesFor, refLabel, versesOf, bookOf, usfmRef, BIBLE_BOOKS };
 
 /* ---------- the bubble ---------- */
 if (typeof document !== "undefined") (() => {
@@ -119,7 +131,7 @@ if (typeof document !== "undefined") (() => {
   const selecting = () => { const s = window.getSelection && window.getSelection(); return !!s && s.rangeCount > 0 && !s.isCollapsed && track.contains(s.anchorNode); };
   const bub = document.createElement("div");
   bub.className = "verse-bubble"; bub.hidden = true; bub.setAttribute("role", "dialog"); bub.setAttribute("aria-label", "Bible verses");
-  bub.innerHTML = '<div class="vb-arrow"></div><div class="vb-body"></div><div class="vb-foot"><span>Berean Standard Bible</span><a class="vb-niv" target="_blank" rel="noopener">Read in NIV ↗</a></div>';
+  bub.innerHTML = '<div class="vb-arrow"></div><div class="vb-body"></div><div class="vb-foot"><span>Berean Standard Bible</span><a class="vb-niv">Read in NIV ↗</a></div>';
   stage.appendChild(bub);
   const body = bub.querySelector(".vb-body");
   let openRef = null, swallow = false;
@@ -131,15 +143,29 @@ if (typeof document !== "undefined") (() => {
     const a = vs[0], z = vs[vs.length - 1];
     return `${BIBLE_BOOKS[p.b]} ${a.c}:${a.v}` + (z === a ? "" : "–" + (z.c !== a.c ? z.c + ":" : "") + z.v);
   }
-  function setLink(labels) {
-    bub.querySelector(".vb-niv").href = "https://www.biblegateway.com/passage/?version=NIV&search=" +
-      encodeURIComponent(labels.map(l => l.replace(/–$/, "")).join("; ").replace(/–/g, "-"));
+  /* "Read in NIV" opens the passage (the first one, when a reference has several) in the YouVersion Bible app,
+     in the NIV (YouVersion's version 111). If the app doesn't open, bible.com shows the same passage in the NIV. */
+  const niv = bub.querySelector(".vb-niv");
+  let nivWeb = "";
+  function setLink(p, vs) {
+    const ref = usfmRef(p, vs);
+    niv.href = "youversion://bible?reference=" + ref + "&version_id=111";
+    nivWeb = "https://www.bible.com/bible/111/" + ref + ".NIV";
   }
+  niv.addEventListener("click", () => {
+    const web = nivWeb;
+    setTimeout(() => {
+      if (document.visibilityState !== "visible") return;   // the app opened
+      const w = window.open(web, "_blank", "noopener");
+      if (!w) niv.href = web;   // if that was blocked, the next tap opens bible.com
+    }, 1500);
+  });
   function render(passages) {
     body.textContent = "";
     const labels = [];
     for (const p of passages) {
       const vs = versesOf(bible, p), label = shownLabel(p, vs);
+      if (!labels.length) setLink(p, vs);
       labels.push(label);
       body.appendChild(el("div", "vb-ref", label));
       if (!vs.length) { body.appendChild(el("p", "vb-note", `There's no ${label.replace(/–$/, "")} in the Bible, so this reference may have a typo in the doc.`)); continue; }
@@ -152,7 +178,6 @@ if (typeof document !== "undefined") (() => {
       });
       body.appendChild(para);
     }
-    setLink(labels);
   }
   function place(ref) {
     const sr = stage.getBoundingClientRect(), rr = ref.getBoundingClientRect();
@@ -175,7 +200,7 @@ if (typeof document !== "undefined") (() => {
     if (!passages.length) return;
     if (openRef) openRef.classList.remove("on");
     openRef = ref; ref.classList.add("on");
-    setLink(passages.map(refLabel));
+    setLink(passages[0]);
     body.scrollTop = 0;
     if (bible) render(passages);
     else { body.textContent = ""; body.appendChild(el("p", "vb-note", "Opening the Bible…")); }
