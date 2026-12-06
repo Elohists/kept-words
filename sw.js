@@ -1,10 +1,11 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.4.5";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "manifest.webmanifest",
+const VERSION = "kw-1.4.6";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
 const PHOTOS = "kw-photos";
+const BIBLE = "kw-bible";   // the Bible text (bible/bsb.json): kept through updates; give the file a new name if it ever changes
 const MAX_PHOTOS = 80;
 
 self.addEventListener("install", e => {
@@ -12,7 +13,7 @@ self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, "kw-data"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, BIBLE, "kw-data"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 async function trim(name, max) {
@@ -27,6 +28,14 @@ self.addEventListener("fetch", e => {
   // the Google Doc connection is never cached here; the app keeps its own copy of the quotes
   if (/(^|\.)script\.google(usercontent)?\.com$/.test(url.hostname)) return;
 
+  // the Bible text: saved copy first, downloaded once
+  if (url.origin === location.origin && url.pathname.endsWith("/bible/bsb.json")) {
+    e.respondWith(caches.open(BIBLE).then(c => c.match(req, { ignoreSearch: true }).then(r => r || fetch(req).then(res => {
+      if (res.ok) c.put(req, res.clone());
+      return res;
+    }))));
+    return;
+  }
   // app files: try the network first so updates arrive, fall back to the saved copy offline
   if (url.origin === location.origin) {
     e.respondWith(fetch(req, { cache: "no-cache" }).then(res => {
