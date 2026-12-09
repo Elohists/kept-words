@@ -357,8 +357,6 @@ body.bare .card.excerpt .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bo
 .card.excerpt .s-line { color: var(--paper); line-height: 1.45; }
 .card.excerpt .s-line .ref { background: rgba(243, 207, 142, .16); color: var(--gold); }
 
-/* while the app is in the background, Sermons are covered (for the app switcher) */
-body.covered .feed[data-tab="sermons"] { visibility: hidden !important; }
 
 /* ---------- verse bubble: tap a scripture reference on a sermon or excerpt (bible.js) ---------- */
 .s-line .ref { cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color .15s; }

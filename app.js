@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.8";
+const APP_VERSION = "1.4.9";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -114,7 +114,7 @@ const S = {
   sermons: new Map(),                   // key -> {id, s: true, title, topic, lines, i}
   sdoc: null,                           // last sermons doc answer, kept in IndexedDB: {key, text, hash, name, url, at}
   sloading: false, serror: "", snone: false,
-  unlocked: false,                      // Sermons open until the app goes to the background
+  unlocked: false,                      // set below: the PIN is asked once on each phone, then never again
   bg: store.get("bg", "painted"),
   font: store.get("font", "random"),
   loading: false, error: "",
@@ -992,6 +992,8 @@ async function pinEntered() {
 }
 function unlockSermons() {
   S.unlocked = true; updateTabs();
+  // remembered for good on this phone (tied to the PIN, so changing the PIN in the code asks once more)
+  store.set("sermonsOpen", PIN_HASH);
   $("#sheetPin").close();
   // the Sermons feed was showing the lock screen: build the real one
   const sv = views.sermons;
@@ -999,13 +1001,6 @@ function unlockSermons() {
   const done = pinDone; pinDone = null;
   if (done) done();
   if (!S.sermons.size || !S.sdoc || Date.now() - (S.sdoc.at || 0) > 10 * 60e3) refreshSermons(false);
-}
-function lockSermons() {
-  if (!S.unlocked) return;
-  S.unlocked = false; updateTabs();
-  $$("dialog.sheet[open]").forEach(d => d.close());
-  // the Sermons feed goes back to its lock screen
-  resetTabs(["sermons"]);
 }
 $("#pinPad").addEventListener("click", e => {
   const b = e.target.closest("button[data-k]"); if (!b) return;
@@ -1015,18 +1010,8 @@ $("#pinPad").addEventListener("click", e => {
   if (pinDigits.length === PIN_LENGTH) setTimeout(pinEntered, 120);
 });
 $("#sermonRefresh").onclick = () => { if (!S.unlocked) { askPin(() => refreshSermons(true)); return; } refreshSermons(true); };
-// Sermons stay unlocked through quick trips to other apps, and lock again once the app has been in the
-// background longer than LOCK_AFTER (turning the screen off for a while counts), or when it's fully closed
-// (nothing carries over between launches). iPhones give web apps the same signal for "screen off" and
-// "switched apps", so the time away is what decides. While in the background, Sermons are covered.
-const LOCK_AFTER = 2 * 60e3;
-let hiddenAt = 0;
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); document.body.classList.add("covered"); return; }
-  if (S.unlocked && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) lockSermons();
-  hiddenAt = 0;
-  document.body.classList.remove("covered");
-});
+// the PIN is asked once on each phone; after that Sermons stay open, even after the app is closed
+S.unlocked = store.get("sermonsOpen", "") === PIN_HASH;
 
 /* ============ sheets ============ */
 /* panels open inside the stage (not as built-in modal dialogs, which iPhones pin to the screen and cut off) */
@@ -1246,7 +1231,7 @@ $("#notifToggle").onclick = () => (store.get("notif", {}).on && Notification.per
 }));
 
 /* settings */
-function openSettings() { syncSettings(); renderPhotos(); renderSync(); fillHours(); renderNotif(); openSheet($("#sheetSettings")); }
+function openSettings() { syncSettings(); renderPhotos(); fillHours(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); }
 function renderSync() {
   if (!$("#sheetSettings").open) return;
   const note = $("#syncNote"), btn = $("#syncNow"), open = $("#openDoc");
@@ -1265,7 +1250,7 @@ function renderSync() {
   else if (S.serror) st = S.serror;
   else if (S.sdoc && S.sdoc.at) st = `Reading “${S.sdoc.name || "your sermons doc"}”. ${fmt(S.sermons.size)} sermons, checked ${ago(S.sdoc.at)}. They update when you open Sermons.`;
   else st = "Your sermons load the first time you open the Sermons tab.";
-  $("#sermonNote").textContent = st + ` Sermons lock again when the app has been closed, or in the background for more than ${Math.round(LOCK_AFTER / 60e3)} minutes.`;
+  $("#sermonNote").textContent = st + (S.unlocked ? " The PIN was entered on this phone, so Sermons stay open." : " Enter the PIN once on this phone and Sermons stay open from then on.");
   let xt;
   if (S.xloading) xt = "Checking your sermon books…";
   else if (S.xerror) xt = S.xerror;
