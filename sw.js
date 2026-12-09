@@ -1,6 +1,6 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.4.7";
+const VERSION = "kw-1.4.8";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
@@ -74,15 +74,17 @@ async function pickSaved() {
     return { k, t, a };
   } catch { return null; }
 }
+const NO_AUTHOR_TITLE = "A word for you";   // the title for quotes with no author
 self.addEventListener("push", e => {
   e.waitUntil((async () => {
     let sent = null;
     try { sent = e.data ? e.data.json() : null; } catch {}
     const q = (await pickSaved()) || sent || { t: "Open Words of Life for a quote.", a: "", k: "" };
     // iPhones cut a notification's title to one line but show several lines of body (all of it when
-    // pressed and held), so the quote goes in the body with the author underneath, and the title stays empty
-    await self.registration.showNotification("", {
-      body: q.t + (q.a ? "\n— " + q.a : ""),
+    // pressed and held), so the quote goes in the body and the author is the title. An empty title would
+    // show as the app's name, right above iOS's own "from Words of Life" line.
+    await self.registration.showNotification(q.a || NO_AUTHOR_TITLE, {
+      body: q.t,
       icon: "icons/icon-192.png",
       badge: "icons/icon-192.png",
       tag: "kept-words-hourly",
