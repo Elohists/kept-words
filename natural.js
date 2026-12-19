@@ -8,6 +8,7 @@ const NATURAL_VOICES = [
   ["am_puck", "Puck", "American man"], ["bm_george", "George", "British man"],
 ];
 const KWNatural = (() => {
+  let lastProblem = "";
   let worker = null, state = "none", loaded = 0, total = 0, error = "", seq = 0, speedLog = [];
   const jobs = new Map(), listeners = new Set();
   const emit = () => listeners.forEach(f => { try { f(); } catch {} });
@@ -29,16 +30,22 @@ const KWNatural = (() => {
         error = navigator.onLine ? "The natural voice couldn't be downloaded. Try again in a moment." : "The natural voice needs the internet once to download.";
         for (const j of jobs.values()) j.reject(new Error(error));
         jobs.clear(); worker.terminate(); worker = null; emit();
+      } else if (m.type === "problem") { lastProblem = m.error; emit();
       } else if (m.type === "audio" || m.type === "error") {
         const j = jobs.get(m.id); if (!j) return;
         jobs.delete(m.id);
         if (m.type === "audio") {
           speedLog.push(m.ms / 1000 / Math.max(.2, m.secs)); if (speedLog.length > 12) speedLog.shift();
           j.resolve({ url: URL.createObjectURL(m.blob), secs: m.secs });
-        } else j.reject(new Error(m.error));
+        } else { lastProblem = m.error; j.reject(new Error(m.error)); }
       }
     };
-    worker.onerror = () => { state = "error"; error = "The natural voice stopped working. Close the app and open it again."; emit(); };
+    worker.onerror = e => {
+      lastProblem = (e && e.message) || "the voice stopped";
+      state = "error"; error = "The natural voice stopped working. Close the app and open it again.";
+      for (const j of jobs.values()) j.reject(new Error(error));
+      jobs.clear(); try { worker.terminate(); } catch {} worker = null; emit();
+    };
     state = remembered() ? "warming" : "loading"; emit();
     worker.postMessage({ type: "load" });
     // ask the phone to keep the downloaded voice even when storage runs low
@@ -76,6 +83,8 @@ const KWNatural = (() => {
     get state() { return state; },
     get progress() { return total ? Math.min(1, loaded / total) : 0; },
     get error() { return error; },
+    get problem() { return lastProblem; },
+    report(p) { lastProblem = p; emit(); },
     get downloaded() { return remembered(); },
     // seconds of work per second of speech, lately (under 1 keeps up with reading)
     get pace() { return speedLog.length ? speedLog.reduce((a, b) => a + b, 0) / speedLog.length : 0; },

@@ -7,6 +7,18 @@ env.wasmPaths = new URL("./tts/", import.meta.url).href;
 const MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
 let tts = null, loading = null, queue = [], busy = false;
 
+// 16-bit PCM WAV: the library's own WAV is 32-bit float, which iPhones don't play
+function wav16(samples, rate) {
+  const n = samples.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0, o = 44; i < n; i++, o += 2) { const s = Math.max(-1, Math.min(1, samples[i])); v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
 function load() {
   if (!loading) loading = KokoroTTS.from_pretrained(MODEL, {
     dtype: "q8", device: "wasm",
@@ -29,7 +41,7 @@ async function pump() {
         const t0 = performance.now();
         const audio = await tts.generate(job.text, { voice: job.voice, speed: job.speed });
         const secs = audio.audio.length / audio.sampling_rate;
-        self.postMessage({ type: "audio", id: job.id, blob: audio.toBlob(), secs, ms: performance.now() - t0 });
+        self.postMessage({ type: "audio", id: job.id, blob: wav16(audio.audio, audio.sampling_rate), secs, ms: performance.now() - t0 });
       } catch (err) {
         self.postMessage({ type: "error", id: job.id, error: String(err && err.message || err) });
       }
@@ -37,6 +49,8 @@ async function pump() {
   } finally { busy = false; }
 }
 
+// anything that goes wrong in here is reported, so the app can say what happened
+self.addEventListener("unhandledrejection", e => self.postMessage({ type: "problem", error: String(e.reason && e.reason.message || e.reason) }));
 self.onmessage = e => {
   const m = e.data || {};
   if (m.type === "load") load().catch(() => {});

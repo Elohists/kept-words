@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.6.1";
+const APP_VERSION = "1.6.2";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -758,12 +758,21 @@ let clipEnd = null;
 function playClip(url) {
   return new Promise(res => {
     const a = player(); clipEnd = res;
-    a.onended = () => { if (clipEnd === res) { clipEnd = null; res(true); } };
+    const fin = v => { if (clipEnd === res) { clipEnd = null; a.onerror = null; res(v); } };
+    a.onended = () => fin("ended");
+    a.onerror = () => fin("couldn't play the sound" + (a.error ? ` (${a.error.code})` : ""));
     a.loop = false; a.src = url;
-    const p = a.play(); if (p && p.catch) p.catch(() => { if (clipEnd === res) { clipEnd = null; res(false); } });
+    const p = a.play(); if (p && p.catch) p.catch(e => fin("couldn't play the sound (" + (e && e.name || e) + ")"));
   });
 }
-function stopClip() { if (clipEnd) { const r = clipEnd; clipEnd = null; r(false); } }
+function stopClip() { if (clipEnd) { const r = clipEnd; clipEnd = null; r("stopped"); } }
+// when the natural voice fails, the iPhone voice reads instead (for the rest of this visit), and the reason shows in Settings
+let naturalBroken = "", speechReady = false;
+function naturalFailed(why, me, q) {
+  naturalBroken = why; KWNatural.report(why);
+  toast(`The natural voice didn't work (${why}). Reading with the iPhone voice instead.`, 4200);
+  if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
+}
 
 /* the natural voice (natural.js): chosen in Settings as "kokoro:<voice>" */
 const chosenNatural = () => /^kokoro:/.test(store.get("voice", "")) && typeof KWNatural !== "undefined";
@@ -812,7 +821,7 @@ async function readNatural(me, id, q, onPart, done) {
     if (KWNatural.state !== "warming") toast("Getting the natural voice ready…", 2600);
     const ok = await waitNatural(60e3);
     if (!alive()) return;
-    if (!ok) { stopSpeaking(); toast(KWNatural.error || "The natural voice isn't ready yet. Try again in a moment.", 3600); return; }
+    if (!ok) { naturalFailed(KWNatural.error || "it took too long to get ready", me, q); return; }
   }
   const t = trackFor(q), keep = [t.k];
   if (me.auto) { const nq = upNext(id); if (nq) keep.push(trackFor(nq).k); }
@@ -822,12 +831,14 @@ async function readNatural(me, id, q, onPart, done) {
     const pr = t.clips[i];
     if (!pr.ok) playSilence();
     let clip;
-    try { clip = await pr; }
-    catch (e) { if (alive()) { stopSpeaking(); toast("Couldn't read this one aloud. " + (KWNatural.error || ""), 3200); } return; }
+    // a clip that takes far too long means something's wrong (it's usually ready in seconds)
+    try { clip = await Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error("it took too long to make the speech")), 45e3))]); }
+    catch (e) { if (alive()) naturalFailed(e.message === "dropped" ? "it was interrupted" : e.message, me, q); return; }
     if (!alive()) return;
     onPart(i, t.clips.length);
-    const finished = await playClip(clip.url);
-    if (!finished || !alive()) return;
+    const how = await playClip(clip.url);
+    if (how === "stopped" || !alive()) return;
+    if (how !== "ended") { naturalFailed(how, me, q); return; }
   }
   natTracks.delete(t.k);   // (the next card's clips, made in the meantime, stay for keep-going)
   done();
@@ -896,7 +907,7 @@ function updateSpeak() {
 function speak(q, auto) {
   if (!q) return;
   // the natural voice, once it's downloaded; the first time, the iPhone voice reads while it downloads
-  let natural = chosenNatural();
+  let natural = chosenNatural() && !naturalBroken;
   if (natural) {
     KWNatural.start();
     if (KWNatural.state === "loading" && !KWNatural.downloaded) {
@@ -908,6 +919,8 @@ function speak(q, auto) {
   if (speaking) clearTimeout(speaking.next);
   if (speech) speech.cancel();
   stopClip();
+  // iPhones only let the page speak after it has spoken during a tap: a silent word now lets the iPhone voice take over later
+  if (natural && speech && !speechReady) { speechReady = true; try { speech.speak(new SpeechSynthesisUtterance(" ")); } catch {} }
   const parts = spokenParts(q);
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
   const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0 };
@@ -990,10 +1003,11 @@ if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", f
 function drawNatural() {
   const n = $("#naturalNote"); if (!n || typeof KWNatural === "undefined") return;
   const st = KWNatural.state, pace = KWNatural.pace;
+  if (chosenNatural() && KWNatural.problem && st !== "loading") { n.textContent = `The natural voice had a problem: ${KWNatural.problem}. The iPhone voice reads instead until you pick a voice again or reopen the app.`; return; }
   n.textContent = st === "loading" ? `Downloading the natural voice… ${Math.round(KWNatural.progress * 100)}%. Keep the app open until it's done.`
     : st === "warming" ? "Getting the natural voice ready…"
     : st === "ready" ? (pace > 1.1 ? "This phone makes the natural voice a little slower than it speaks, so there may be short pauses." : "The natural voice is on this phone and works offline.")
-    : st === "error" ? KWNatural.error
+    : st === "error" ? KWNatural.error + (KWNatural.problem ? ` (${KWNatural.problem})` : "")
     : KWNatural.downloaded ? "The natural voice is on this phone and works offline."
     : chosenNatural() ? "" : "The natural voices sound the most lifelike. The first one you pick downloads once (about 115 MB, best on Wi-Fi), then works offline.";
 }
@@ -1001,7 +1015,10 @@ if (typeof KWNatural !== "undefined") KWNatural.on(drawNatural);
 let sampleWanted = false;
 function playNaturalSample() {
   const k = KWNatural.make("This is how your quotes will sound.", naturalVoice(), Number(store.get("rate", 1)) || 1);
-  k.then(c => { if (!speaking) playClip(c.url).then(() => { URL.revokeObjectURL(c.url); if (!speaking) stopKeepAwake(); }); }, () => {});
+  k.then(c => { if (!speaking) playClip(c.url).then(how => {
+    URL.revokeObjectURL(c.url); if (!speaking) stopKeepAwake();
+    if (how !== "ended" && how !== "stopped") { KWNatural.report(how); toast(`The sample didn't play (${how}).`, 3600); }
+  }); }, e => toast(`The sample couldn't be made (${e.message}).`, 3600));
 }
 if (typeof KWNatural !== "undefined") KWNatural.on(() => {
   if (sampleWanted && KWNatural.state === "ready") { sampleWanted = false; if ($("#sheetSettings").open && chosenNatural()) playNaturalSample(); }
@@ -1010,6 +1027,7 @@ $("#f-voice").onchange = e => {
   store.set("voice", e.target.value);
   stopSpeaking(); if (speech) speech.cancel();
   if (chosenNatural()) {
+    naturalBroken = "";
     player().play().then(() => player().pause(), () => {});   // lets the sample play later, after the tap
     KWNatural.start(); drawNatural();
     if (KWNatural.state === "ready") playNaturalSample(); else sampleWanted = true;
