@@ -394,8 +394,9 @@ body.bare .card.excerpt .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bo
 .vb-niv { color: var(--gold); text-decoration: none; font-weight: 600; white-space: nowrap; padding: 4px 0; }
 
 /* ---------- reading aloud ---------- */
-#btnSpeak .ic-stop { display: none; }
-#btnSpeak[aria-pressed="true"] .ic-speak { display: none; }
-#btnSpeak[aria-pressed="true"] .ic-stop { display: block; }
-#btnSpeak[aria-pressed="true"] { color: var(--gold); }
+#btnSpeak .ic-stop, #btnAuto .ic-stop { display: none; }
+#btnSpeak[aria-pressed="true"] .ic-speak, #btnAuto[aria-pressed="true"] .ic-auto { display: none; }
+#btnSpeak[aria-pressed="true"] .ic-stop, #btnAuto[aria-pressed="true"] .ic-stop { display: block; }
+#btnSpeak[aria-pressed="true"], #btnAuto[aria-pressed="true"] { color: var(--gold); }
+@media (max-width: 400px) { .dock .acts .ibtn { width: 44px; } .dock .spacer { width: 44px; } }
 .voicesel { width: 100%; margin-bottom: 10px; }

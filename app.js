@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.5.2";
+const APP_VERSION = "1.5.3";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -606,9 +606,18 @@ function updateDock() {
   $("#btnFav").setAttribute("aria-label", fav ? "Remove from favorites" : "Add to favorites");
   $("#btnFav").disabled = !q || !!q.ex;
   $("#btnMore").disabled = !q || !!q.ex;
-  $("#btnSpeak").disabled = !q || !!q.ex || !speech;
-  // moving to another card or tab stops the reading
-  if (speaking && (!q || q.id !== speaking.id)) stopSpeaking();
+  $("#btnSpeak").disabled = $("#btnAuto").disabled = !q || !!q.ex || !speech;
+  // moving to another card stops the reading, unless it's keeping going: then it reads the card you moved to.
+  // Switching tabs always stops it.
+  if (speaking && (!q || q.id !== speaking.id)) {
+    const me = speaking;
+    if (me.auto && me.moving && Date.now() - me.moving < 1500 && view.m === me.tab) { /* still gliding to the next card */ }
+    else if (me.auto && q && !q.ex && view.m === me.tab) {
+      clearTimeout(me.next); speech.cancel(); me.id = q.id;
+      clearTimeout(handMove);
+      handMove = setTimeout(() => whenSettled(() => { const cq = curQuote(); if (speaking === me && cq && cq.id === me.id) speak(cq, true); }), 250);
+    } else stopSpeaking();
+  }
 }
 function updateCount() {
   const n = (S.mode === "sermons" ? S.sermons : S.mode === "excerpts" ? S.excerpts : S.quotes).size;
@@ -755,6 +764,7 @@ function stopKeepAwake() {
 }
 function stopSpeaking() {
   if (!speaking) return;
+  clearTimeout(speaking.next); clearTimeout(handMove);
   speaking = null;
   if (speech) speech.cancel();
   updateSpeak();
@@ -762,31 +772,70 @@ function stopSpeaking() {
 function updateSpeak() {
   const b = $("#btnSpeak"); const on = !!speaking;
   if (!on) stopKeepAwake();
+  const a = $("#btnAuto"), auto = on && speaking.auto;
+  a.setAttribute("aria-pressed", String(auto));
+  a.setAttribute("aria-label", auto ? "Stop reading" : "Read aloud and keep going");
+  if ("mediaSession" in navigator) try { navigator.mediaSession.setActionHandler("nexttrack", auto ? () => { clearTimeout(speaking.next); autoNext(); } : null); } catch {}
   b.setAttribute("aria-pressed", String(on));
   b.setAttribute("aria-label", on ? "Stop reading" : "Read aloud");
 }
-function speak(q) {
+// auto: when this one is done, move to the next card and read that, until stopped
+function speak(q, auto) {
   if (!speech || !q) return;
+  if (speaking) clearTimeout(speaking.next);
   speech.cancel();
-  const parts = spokenParts(q); if (!parts.length) return;
+  const parts = spokenParts(q);
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
-  const me = { id: q.id, parts: [] };
+  const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0 };
   speaking = me; updateSpeak();
   startKeepAwake(q);   // started by the tap itself, so the iPhone allows it
+  const done = () => {
+    if (speaking !== me || me.id !== id) return;
+    if (me.auto) me.next = setTimeout(() => { if (speaking === me && me.id === id) autoNext(); }, 900);
+    else { speaking = null; updateSpeak(); }
+  };
+  if (!parts.length) { done(); return; }
+  // a long excerpt or sermon scrolls inside its panel as it's read
+  const card = cards.find(c => c.qid === id), body = card && card.el.querySelector(".s-body");
   parts.forEach((t, i) => {
     const u = new SpeechSynthesisUtterance(t);
     if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
     u.rate = rate;
-    if (i === parts.length - 1) u.onend = () => { if (speaking === me) { speaking = null; updateSpeak(); } };
-    u.onerror = e => { if (speaking === me && e.error !== "interrupted" && e.error !== "canceled") { speaking = null; updateSpeak(); } };
+    u.onstart = () => {
+      if (speaking !== me || me.id !== id || !body || body.scrollHeight <= body.clientHeight + 4) return;
+      body.scrollTo({ top: (body.scrollHeight - body.clientHeight) * i / parts.length, behavior: "smooth" });
+    };
+    if (i === parts.length - 1) u.onend = done;
+    u.onerror = e => { if (speaking === me && me.id === id && e.error !== "interrupted" && e.error !== "canceled") { speaking = null; updateSpeak(); } };
     me.parts.push(u);   // kept so iPhones don't drop them before they're spoken
     speech.speak(u);
   });
 }
+// keep going: scroll to the next card (sermon, excerpt or quote) and read it
+function autoNext() {
+  const me = speaking; if (!me || !me.auto) return;
+  if (view.m !== me.tab) { stopSpeaking(); return; }
+  if (cards.length - current < 4) appendCards(hasPanel(cards[current] || {}) ? 3 : 6);
+  let i = current + 1;
+  while (cards[i] && !(cards[i].qid && getQ(cards[i].qid) && !getQ(cards[i].qid).ex)) i++;
+  const c = cards[i]; if (!c) { stopSpeaking(); return; }
+  speak(getQ(c.qid), true);
+  speaking.moving = Date.now();   // the feed reports the cards it passes on the way: not a swipe by hand
+  // while the app is in the background the scroll can't be watched, so the place in the feed is set here
+  feed.scrollTo({ top: c.el.offsetTop, behavior: document.visibilityState === "visible" ? "smooth" : "auto" });
+  current = i; onCurrent();
+}
+let handMove = 0;
 $("#btnSpeak").onclick = () => {
   if (speaking) { stopSpeaking(); return; }
   const q = curQuote(); if (!q || q.ex) return;
   speak(q);
+};
+$("#btnAuto").onclick = () => {
+  if (speaking && speaking.auto) { stopSpeaking(); return; }
+  if (speaking) { speaking.auto = true; updateSpeak(); return; }   // already reading this one: keep going after it
+  const q = curQuote(); if (!q || q.ex) return;
+  speak(q, true);
 };
 function fillVoices() {
   const sel = $("#f-voice"); if (!sel) return;
