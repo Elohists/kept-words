@@ -10,7 +10,7 @@ A home-screen web app for iPhone that shows the quotes you keep, one at a time, 
 - **The Google Doc** is the master list. Everything from the heading "Longer Quotes and Father's Handwritten Notes and Letters" down is never sent anywhere.
 - **The Apps Script** (`apps-script/Code.gs`) lives inside the Google Doc. It reads the quotes section, adds quotes from the app's + button, and keeps the list of phones that turned on hourly quotes. Its web app link is private and is pasted into the app once.
 - **Bible verses** (`bible.js`, `bible/bsb.json`): tapping a scripture reference on a sermon or excerpt opens a bubble with the verses from the Berean Standard Bible (public domain), with a "Read in NIV" link that opens the passage in the YouVersion Bible app (or bible.com if the app isn't installed). The Bible text downloads once (about 1.2 MB) and stays on the phone for offline reading.
-- **Reading aloud:** the speaker button reads the quote, excerpt or sermon on screen; the keep-going button reads card after card, with a sleep timer. Voices: natural voices built into the app (Kokoro, Apache-2.0, in `tts/`; the voice model downloads once from Hugging Face, about 115 MB in all, then works offline) or the iPhone's own. Voice and speed are in Settings.
+- **Reading aloud:** the speaker button reads the quote, excerpt or sermon on screen; the keep-going button reads card after card, with a sleep timer. Voices: Google's natural voices (Cloud Text-to-Speech, through your Apps Script, needs internet; setup step 6) or the iPhone's own. Voice and speed are in Settings.
 - **The hourly job** (`.github/workflows/hourly-quote.yml` + `scripts/notify.cjs`) runs on GitHub every hour and sends a push notification with a random quote.
 - **Offline:** the service worker (`sw.js`) keeps the app's files, and the app keeps the last copy of the quotes on the phone. Quotes added offline wait on the phone and go to the doc once it's back online.
 
@@ -46,5 +46,17 @@ The PIN keeps Sermons private inside the app on that phone. It isn't encryption:
 1. In Apps Script, paste the latest `apps-script/Code.gs` (put your `SERMONS_DOC_ID` back in), and fill in `const EXCERPT_DOC_IDS = [];` with your two sermon-book docs' IDs, each in quotes, separated by a comma: `['first-id', 'second-id']`. Press **Save**.
 2. Choose **testExcerpts** and press **Run** (approve access if asked). The log should list both docs and about 1,300 subsections.
 3. **Deploy → Manage deployments → ✏️ → Version: New version → Deploy.**
+
+### 6. Google's voices for reading aloud
+The iPhone doesn't let web apps use the voices you download in its Settings, so the natural voices come from Google Cloud Text-to-Speech, through your script. The key stays in your script; it's never in the app or this repository.
+1. Go to **console.cloud.google.com** and sign in with the same Google account. At the top, **Select a project → New project**, name it (e.g. "Words of Life voice") and create it. Make sure it's selected.
+2. **Billing:** Google asks for a billing account (a card) even for the free allowance. In the menu, **Billing → Link a billing account** (or create one). Check the current prices on Google's Text-to-Speech pricing page; there is a monthly free allowance.
+3. Optional but wise: **Billing → Budgets & alerts → Create budget**, e.g. $5, so you get an email if it ever costs anything.
+4. **APIs & Services → Library**, search **Cloud Text-to-Speech API**, open it and press **Enable**.
+5. **APIs & Services → Credentials → Create credentials → API key.** Copy the key. Then **Edit API key → API restrictions → Restrict key →** tick **Cloud Text-to-Speech API → Save**.
+6. In Apps Script: the gear (**Project Settings**) → **Script Properties → Add script property**. Property: `TTS_KEY`, value: the key. **Save**.
+7. Paste the latest `apps-script/Code.gs` (put your `SERMONS_DOC_ID` and `EXCERPT_DOC_IDS` back in), **Save**, choose **testVoice** and press **Run**. Approve access when asked (it now connects to an external service: Google's voices). The log should say "voice works".
+8. **Deploy → Manage deployments → ✏️ → Version: New version → Deploy.**
+9. In the app: **Settings → Reading aloud → Voice**, pick one of the Google voices. A short sample plays.
 
 The docs need their headings: **Heading 1** for each book ("5. Come to the Spirit and the Bride"), **Heading 2** for each chapter ("Chapter 1. God Helps") and **Heading 3** for each subsection.

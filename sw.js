@@ -1,14 +1,13 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.6.5";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "natural.js", "natural-worker.js", "manifest.webmanifest",
+const VERSION = "kw-1.7.0";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
 const PHOTOS = "kw-photos";
 const BIBLE = "kw-bible";
-const TTS = "kw-tts";   // the natural voice's library and runtime (tts/): kept through updates; rename files if they change
-// kept by the natural voice's library itself: the voice model and voices, downloaded once
-const TTS_LIB_CACHES = ["transformers-cache", "kokoro-voices"];   // the Bible text (bible/bsb.json): kept through updates; give the file a new name if it ever changes
+// (the built-in voice of 1.6.x kept ~115 MB in "kw-tts", "transformers-cache" and "kokoro-voices": not in the
+// list below any more, so updating deletes them)   // the Bible text (bible/bsb.json): kept through updates; give the file a new name if it ever changes
 const MAX_PHOTOS = 80;
 
 self.addEventListener("install", e => {
@@ -16,7 +15,7 @@ self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, BIBLE, TTS, ...TTS_LIB_CACHES, "kw-data"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, BIBLE, "kw-data"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 async function trim(name, max) {
@@ -24,16 +23,6 @@ async function trim(name, max) {
   for (let i = 0; i < keys.length - max; i++) await c.delete(keys[i]);
 }
 
-// "cross-origin isolation": lets the natural voice use several of the phone's cores at once (SharedArrayBuffer).
-// GitHub Pages can't send these headers, so the service worker adds them to the app's own files.
-function isolate(res) {
-  if (!res || res.type !== "basic" || res.status === 0) return res;
-  const h = new Headers(res.headers);
-  h.set("Cross-Origin-Opener-Policy", "same-origin");
-  h.set("Cross-Origin-Embedder-Policy", "require-corp");
-  h.set("Cross-Origin-Resource-Policy", "same-origin");
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
-}
 self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
@@ -41,13 +30,13 @@ self.addEventListener("fetch", e => {
   // the Google Doc connection is never cached here; the app keeps its own copy of the quotes
   if (/(^|\.)script\.google(usercontent)?\.com$/.test(url.hostname)) return;
 
-  // the Bible text and the natural voice's files: saved copy first, downloaded once
-  const big = url.origin === location.origin && (url.pathname.endsWith("/bible/bsb.json") ? BIBLE : /\/tts\/[^/]+$/.test(url.pathname) ? TTS : "");
+  // the Bible text: saved copy first, downloaded once
+  const big = url.origin === location.origin && url.pathname.endsWith("/bible/bsb.json") ? BIBLE : "";
   if (big) {
     e.respondWith(caches.open(big).then(c => c.match(req, { ignoreSearch: true }).then(r => r || fetch(req).then(res => {
       if (res.ok) c.put(req, res.clone());
       return res;
-    }))).then(isolate));
+    }))));
     return;
   }
   // app files: try the network first so updates arrive, fall back to the saved copy offline
@@ -55,7 +44,7 @@ self.addEventListener("fetch", e => {
     e.respondWith(fetch(req, { cache: "no-cache" }).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
       return res;
-    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html"))).then(isolate));
+    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html"))));
     return;
   }
   // fonts: saved copy first

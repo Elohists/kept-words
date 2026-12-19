@@ -68,6 +68,12 @@ function excerpts_(have) {
 }
 
 /** Run this once from the editor (select it and press Run) to approve reading the excerpts docs. */
+/** Run this once from the editor to approve reaching Google's voices and check the voice key: the log says "voice works" and the size of the sound. */
+function testVoice() {
+  const r = speak_({ texts: ['This is how your quotes will sound.'], voice: 'en-US-Chirp3-HD-Aoede', rate: 1 });
+  Logger.log(r.ok ? 'voice works: ' + r.audio[0].length + ' characters of sound' : r.error);
+}
+
 function testExcerpts() {
   const r = excerpts_('');
   Logger.log(r.ok ? r.names.join(' + ') + ': ' + r.text.split('\n').filter(function (l) { return l.indexOf('### ') === 0; }).length + ' subsections' : r.error);
@@ -104,6 +110,7 @@ function doPost(e) {
     saveSubs_(subs_().filter(function (s) { return s.sub.endpoint !== body.endpoint; }));
     return reply_({ ok: true });
   }
+  if (body.action === 'speak') return reply_(speak_(body));
   if (body.action !== 'add') return reply_({ ok: false, error: 'unknown action' });
   const t = String(body.t || '').trim();
   const a = String(body.a || '').trim();
@@ -204,4 +211,43 @@ function test() {
   updateTitle_(doc_());
   const r = readQuotes_();
   Logger.log(r.name + ': ' + r.text.length + ' characters of quotes');
+}
+
+/* ---------- Reading aloud with Google's voices (Cloud Text-to-Speech) ----------
+   The app sends a few pieces of text; they're made side by side and come back as MP3 (base64).
+   The key is a Google Cloud API key allowed to use the Text-to-Speech API, saved in
+   Project Settings → Script Properties as TTS_KEY. It never leaves this script. */
+function speak_(body) {
+  const key = PropertiesService.getScriptProperties().getProperty('TTS_KEY');
+  if (!key) return { ok: false, error: 'no voice key' };
+  const texts = Array.isArray(body.texts) ? body.texts.map(String).slice(0, 8) : [];
+  if (!texts.length || texts.some(function (t) { return !t.trim() || t.length > 2000; })) return { ok: false, error: 'bad text' };
+  const voice = String(body.voice || '');
+  if (!/^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9-]+$/.test(voice)) return { ok: false, error: 'bad voice' };
+  const rate = Math.min(2, Math.max(0.5, Number(body.rate) || 1));
+  const ask = function (withRate) {
+    return UrlFetchApp.fetchAll(texts.map(function (t) {
+      const audioConfig = { audioEncoding: 'MP3' };
+      if (withRate && rate !== 1) audioConfig.speakingRate = rate;
+      return {
+        url: 'https://texttospeech.googleapis.com/v1/text:synthesize',
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { 'X-Goog-Api-Key': key },
+        payload: JSON.stringify({ input: { text: t }, voice: { languageCode: voice.split('-').slice(0, 2).join('-'), name: voice }, audioConfig: audioConfig })
+      };
+    }));
+  };
+  let res = ask(true);
+  // a voice that won't take a speed is asked again at normal speed
+  if (rate !== 1 && res.some(function (r) { return r.getResponseCode() === 400; })) res = ask(false);
+  const audio = [];
+  for (let i = 0; i < res.length; i++) {
+    let j = {};
+    try { j = JSON.parse(res[i].getContentText()); } catch (e) {}
+    if (res[i].getResponseCode() !== 200 || !j.audioContent) {
+      return { ok: false, error: 'google: ' + ((j.error && j.error.message) || ('error ' + res[i].getResponseCode())) };
+    }
+    audio.push(j.audioContent);
+  }
+  return { ok: true, audio: audio };
 }

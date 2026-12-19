@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.6.5";
+const APP_VERSION = "1.7.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -589,6 +589,7 @@ function whenSettled(fn) {
 }
 function onCurrent() {
   updateDock();
+  const pc = cards[current]; if (pc && pc.qid) store.set("place", { m: view.m, id: pc.qid, at: Date.now() });
   whenSettled(() => {
     const cc = cards[current];
     if (cc && hasPanel(cc) && cc.el.querySelector(".s") && Math.abs((cc.fitH || 0) - cc.el.querySelector(".s").clientHeight) > 1) fitSermon(cc);
@@ -606,7 +607,7 @@ function updateDock() {
   $("#btnFav").setAttribute("aria-label", fav ? "Remove from favorites" : "Add to favorites");
   $("#btnFav").disabled = !q || !!q.ex;
   $("#btnMore").disabled = !q || !!q.ex;
-  $("#btnSpeak").disabled = $("#btnAuto").disabled = !q || !!q.ex || !(speech || chosenNatural());
+  $("#btnSpeak").disabled = $("#btnAuto").disabled = !q || !!q.ex || !(speech || chosenCloud());
   // moving to another card stops the reading, unless it's keeping going: then it reads the card you moved to.
   // Switching tabs always stops it.
   if (speaking && (!q || q.id !== speaking.id)) {
@@ -754,7 +755,7 @@ function playSilence() {
   a.loop = true; a.src = silentURL; const p = a.play(); if (p && p.catch) p.catch(() => {});
 }
 let clipEnd = null;
-// play one clip of natural speech; resolves true when it has played to the end, false if stopped
+// play one clip of speech; resolves "ended", "stopped", or what went wrong
 function playClip(url) {
   stopClip();
   return new Promise(res => {
@@ -767,99 +768,121 @@ function playClip(url) {
   });
 }
 function stopClip() { if (clipEnd) { const r = clipEnd; clipEnd = null; r("stopped"); } }
-// when the natural voice fails, the iPhone voice reads instead (for the rest of this visit), and the reason shows in Settings
-let naturalBroken = "", speechReady = false, naturalRetried = "";
-function naturalFailed(why, me, q, canRetry) {
-  KWNatural.report(why);
-  if (canRetry && naturalRetried !== q.id) {
-    naturalRetried = q.id;
-    toast("The natural voice got stuck. Restarting it…", 3000);
-    dropTracks([]); KWNatural.restart();
-    if (speaking === me) speak(q, me.auto);
-    return;
+/* Google's voices (Cloud Text-to-Speech), asked for through the owner's Apps Script ("speak", with the key kept
+   there). Chosen in Settings as "google:<voice name>". The speech comes back as MP3 and plays through the same
+   <audio> as the silent loop. When it fails (offline, no key, an old script), the iPhone voice reads instead until
+   the next tap of a reading button, and the reason shows in Settings. */
+const GOOGLE_VOICES = [
+  ["en-US-Chirp3-HD-Aoede", "Aoede", "American woman"], ["en-US-Chirp3-HD-Kore", "Kore", "American woman"],
+  ["en-US-Chirp3-HD-Leda", "Leda", "American woman"], ["en-US-Chirp3-HD-Zephyr", "Zephyr", "American woman"],
+  ["en-US-Chirp3-HD-Charon", "Charon", "American man"], ["en-US-Chirp3-HD-Orus", "Orus", "American man"],
+  ["en-US-Chirp3-HD-Fenrir", "Fenrir", "American man"], ["en-US-Chirp3-HD-Puck", "Puck", "American man"],
+  ["en-GB-Chirp3-HD-Kore", "Kore", "British woman"], ["en-GB-Chirp3-HD-Charon", "Charon", "British man"],
+];
+// the built-in voice (1.6.0–1.6.5) is gone: its choice becomes Google's first voice
+if (/^kokoro:/.test(store.get("voice", ""))) store.set("voice", "google:" + GOOGLE_VOICES[0][0]);
+const chosenCloud = () => /^google:/.test(store.get("voice", ""));
+const cloudVoice = () => String(store.get("voice", "")).slice(7) || GOOGLE_VOICES[0][0];
+let cloudBroken = "", cloudProblem = "", speechReady = false;
+const cloudLog = [];   // shown under "Voice details" in Settings
+function cloudNote(t) { cloudLog.push(`${new Date().toTimeString().slice(0, 8)} ${t}`); if (cloudLog.length > 14) cloudLog.shift(); drawCloud(); }
+function cloudMsg(e) {
+  if (e instanceof Error) return e.message;
+  if (e && e.code === "script") {
+    const m = e.message || "";
+    if (m === "unknown action") return "the Apps Script needs updating (paste the new Code.gs and deploy a new version)";
+    if (m === "no voice key") return "the voice key isn't in Apps Script yet (Script Properties → TTS_KEY)";
+    return m.replace(/^google: /, "Google says: ");
   }
-  naturalBroken = why;
-  toast(`The natural voice didn't work (${why}). Reading with the iPhone voice instead.`, 4200);
+  if (e && e.code === "offline") return "you're offline";
+  if (e && e.code === "timeout") return "Google took too long";
+  return "couldn't reach your Apps Script";
+}
+function cloudFailed(why, me, q) {
+  cloudBroken = cloudProblem = why; cloudNote("problem: " + why);
+  toast(`Google's voice didn't work: ${why}. Reading with the iPhone voice instead.`, 4600);
   if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
 }
-
-/* the natural voice (natural.js): chosen in Settings as "kokoro:<voice>" */
-const chosenNatural = () => /^kokoro:/.test(store.get("voice", "")) && typeof KWNatural !== "undefined";
-const naturalVoice = () => String(store.get("voice", "")).slice(7) || "af_heart";
-const natTracks = new Map();   // the clips of a card being read (and, when keeping going, the next one): key -> {k, clips}
-const trackKey = id => id + "|" + naturalVoice() + "|" + (Number(store.get("rate", 1)) || 1);
+// asks the script for speech for a few pieces at once (Google makes them side by side); resolves to blob URLs, in order
+async function cloudSpeech(texts, voice, rate) {
+  if (!S.src) throw new Error("connect your Google Doc first");
+  const t0 = performance.now();
+  const j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts, voice, rate }) });
+  if (!Array.isArray(j.audio) || j.audio.length !== texts.length) throw new Error("no sound came back");
+  cloudNote(`${texts.length} piece${texts.length === 1 ? "" : "s"}, ${texts.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  cloudProblem = "";
+  return j.audio.map(b64 => {
+    const bin = atob(b64), a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([a], { type: "audio/mpeg" }));
+  });
+}
+const cloudTracks = new Map();   // the speech of a card being read (and, when keeping going, the next one): key -> {k, clips}
+const trackKey = id => id + "|" + cloudVoice() + "|" + (Number(store.get("rate", 1)) || 1);
 function trackFor(q) {
-  const k = trackKey(q.id); let t = natTracks.get(k);
-  if (!t) {
-    const speed = Number(store.get("rate", 1)) || 1;
-    const parts = spokenParts(q, 160);
-    // the first piece is cut at a comma when it's long, so the voice starts sooner
-    if (parts[0] && parts[0].length > 70) {
-      const m = parts[0].slice(20, 90).search(/[,;—–]\s/);
-      if (m >= 0) { const at = 20 + m + 1; parts.splice(0, 1, parts[0].slice(0, at).trim(), parts[0].slice(at).trim()); }
-    }
-    t = { k, clips: parts.filter(Boolean).map(text => KWNatural.make(text, naturalVoice(), speed)) };
-    natTracks.set(k, t);
+  const k = trackKey(q.id); let t = cloudTracks.get(k);
+  if (t) return t;
+  const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1;
+  // longer pieces than the iPhone voice gets: Google reads a paragraph with better flow
+  const parts = spokenParts(q, 450);
+  // the first piece is cut at a comma when it's long, so the voice starts sooner
+  if (parts[0] && parts[0].length > 90) {
+    const m = parts[0].slice(25, 110).search(/[,;—–]\s/);
+    if (m >= 0) { const at = 25 + m + 1; parts.splice(0, 1, parts[0].slice(0, at).trim(), parts[0].slice(at).trim()); }
   }
+  // asked for in batches: the first two pieces on their own (so speech starts soon), then five at a time,
+  // two requests in flight at most (so stopping early doesn't ask Google for a whole long excerpt)
+  const batches = [];
+  for (let i = 0; i < parts.length;) { const n = i === 0 ? 2 : 5; batches.push(parts.slice(i, i + n)); i += n; }
+  t = { k, clips: [], dead: false };
+  const reqs = [];
+  batches.forEach((b, bi) => {
+    const after = bi >= 2 ? reqs[bi - 2].catch(() => {}) : Promise.resolve();
+    const r = after.then(() => t.dead ? Promise.reject(new Error("dropped")) : cloudSpeech(b, voice, rate));
+    r.then(urls => { if (t.dead) urls.forEach(u => URL.revokeObjectURL(u)); }, () => {});
+    reqs.push(r);
+    b.forEach((_, j) => { const c = r.then(urls => urls[j]); c.then(() => { c.ok = true; }, () => {}); t.clips.push(c); });
+  });
+  cloudTracks.set(k, t);
   return t;
 }
 function dropTracks(keep) {
-  for (const [k, t] of natTracks) if (!keep.includes(k)) {
-    natTracks.delete(k);
-    t.clips.forEach(pr => pr.then(c => URL.revokeObjectURL(c.url), () => {}));
+  for (const [k, t] of cloudTracks) if (!keep.includes(k)) {
+    cloudTracks.delete(k); t.dead = true;
+    t.clips.forEach(pr => pr.then(u => URL.revokeObjectURL(u), () => {}));
   }
-  if (typeof KWNatural !== "undefined") KWNatural.clear([].concat(...[...natTracks.values()].map(t => t.clips.map(c => c.jobId))));
 }
-function waitNatural(ms) {
-  return new Promise(res => {
-    if (KWNatural.state === "ready") { res(true); return; }
-    const t0 = Date.now();
-    const tick = () => {
-      if (KWNatural.state === "ready") res(true);
-      else if (KWNatural.state === "error" || Date.now() - t0 > ms) res(false);
-      else setTimeout(tick, 150);
-    };
-    tick();
-  });
-}
-// the card read after this one, when keeping going (its clips are made while this one plays)
+// the card read after this one, when keeping going (its speech is fetched while this one plays)
 function upNext(id) {
   const at = cards.findIndex(c => c.qid === id); if (at < 0) return null;
   if (cards.length - at < 4) appendCards(hasPanel(cards[at]) ? 3 : 6);
   for (let i = at + 1; i < cards.length; i++) { const q = cards[i].qid && getQ(cards[i].qid); if (q && !q.ex) return q; }
   return null;
 }
-async function readNatural(me, id, q, onPart, done) {
+async function readCloud(me, id, q, onPart, done) {
   const alive = () => speaking === me && me.id === id;
-  if (KWNatural.state !== "ready") {
-    playSilence();
-    if (KWNatural.state !== "warming") toast("Getting the natural voice ready…", 2600);
-    const ok = await waitNatural(60e3);
-    if (!alive()) return;
-    if (!ok) { naturalFailed(KWNatural.error || "it took too long to get ready", me, q, true); return; }
-  }
   const t = trackFor(q), keep = [t.k];
-  if (me.auto) { const nq = upNext(id); if (nq) keep.push(trackFor(nq).k); }
+  const nq = me.auto && upNext(id); if (nq && cloudTracks.has(trackKey(nq.id))) keep.push(trackKey(nq.id));
   dropTracks(keep);
+  // when keeping going, the next card's speech is fetched once this one's is in
+  Promise.all(t.clips.map(c => c.catch(() => {}))).then(() => { if (alive() && me.auto) { const n = upNext(id); if (n) trackFor(n); } });
   for (let i = 0; i < t.clips.length; i++) {
     if (!alive()) return;
     const pr = t.clips[i];
     if (!pr.ok) playSilence();
-    let clip;
-    // a clip that takes far too long means something's wrong (it's usually ready in seconds)
-    // say so when it's slow, so the wait isn't a mystery
-    const slow = !pr.ok && i === 0 ? setTimeout(() => { if (alive()) toast("Making the speech…", 2400); }, 6000) : 0;
-    try { clip = await Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error("it took too long to make the speech")), 40e3))]); }
-    catch (e) { clearTimeout(slow); if (alive() && e.message !== "dropped" && e.message !== "restarted") naturalFailed(e.message, me, q, true); return; }
+    const slow = !pr.ok && i === 0 ? setTimeout(() => { if (alive()) toast("Getting the voice…", 2000); }, 5000) : 0;
+    let url;
+    try { url = await Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error("Google took too long")), 40e3))]); }
+    catch (e) { clearTimeout(slow); if (alive() && !(e instanceof Error && e.message === "dropped")) cloudFailed(cloudMsg(e), me, q); return; }
     clearTimeout(slow);
     if (!alive()) return;
     onPart(i, t.clips.length);
-    const how = await playClip(clip.url);
+    const how = await playClip(url);
+    URL.revokeObjectURL(url);
     if (how === "stopped" || !alive()) return;
-    if (how !== "ended") { naturalFailed(how, me, q, false); return; }
-    naturalRetried = "";
+    if (how !== "ended") { cloudFailed(how, me, q); return; }
   }
-  natTracks.delete(t.k);   // (the next card's clips, made in the meantime, stay for keep-going)
+  cloudTracks.delete(t.k);   // (the next card's speech, fetched in the meantime, stays for keep-going)
   done();
 }
 function startKeepAwake(q) {
@@ -905,7 +928,7 @@ function stopSpeaking() {
   clearTimeout(speaking.next); clearTimeout(handMove);
   speaking = null;
   if (speech) speech.cancel();
-  stopClip(); if (natTracks.size) dropTracks([]);
+  stopClip(); if (cloudTracks.size) dropTracks([]);
   updateSpeak();
 }
 function updateSpeak() {
@@ -925,21 +948,15 @@ function updateSpeak() {
 // auto: when this one is done, move to the next card and read that, until stopped
 function speak(q, auto) {
   if (!q) return;
-  // the natural voice, once it's downloaded; the first time, the iPhone voice reads while it downloads
-  let natural = chosenNatural() && !naturalBroken;
-  if (natural) {
-    KWNatural.start();
-    if (KWNatural.state === "loading" && !KWNatural.downloaded) {
-      natural = false;
-      toast(`The natural voice is downloading${KWNatural.progress ? ` (${Math.round(KWNatural.progress * 100)}%)` : ""}. The iPhone voice reads until it's ready.`, 3600);
-    } else if (KWNatural.state === "error") { natural = false; toast(KWNatural.error, 3200); }
-  }
-  if (!natural && !speech) return;
+  // Google's voice when it's chosen and there's internet; otherwise the iPhone's
+  let cloud = chosenCloud() && !cloudBroken;
+  if (cloud && navigator.onLine === false) { cloud = false; toast("You're offline: reading with the iPhone voice.", 2600); }
+  if (!cloud && !speech) return;
   if (speaking) clearTimeout(speaking.next);
   if (speech) speech.cancel();
   stopClip();
   // iPhones only let the page speak after it has spoken during a tap: a silent word now lets the iPhone voice take over later
-  if (natural && speech && !speechReady) { speechReady = true; try { speech.speak(new SpeechSynthesisUtterance(" ")); } catch {} }
+  if (cloud && speech && !speechReady) { speechReady = true; try { speech.speak(new SpeechSynthesisUtterance(" ")); } catch {} }
   const parts = spokenParts(q);
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
   const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0 };
@@ -959,7 +976,7 @@ function speak(q, auto) {
     if (speaking !== me || me.id !== id || !body || body.scrollHeight <= body.clientHeight + 4) return;
     body.scrollTo({ top: (body.scrollHeight - body.clientHeight) * i / n, behavior: "smooth" });
   };
-  if (natural) { readNatural(me, id, q, onPart, done); return; }
+  if (cloud) { readCloud(me, id, q, onPart, done); return; }
   parts.forEach((t, i) => {
     const u = new SpeechSynthesisUtterance(t);
     if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
@@ -988,14 +1005,14 @@ function autoNext() {
 let handMove = 0;
 $("#btnSpeak").onclick = () => {
   if (speaking) { stopSpeaking(); return; }
-  naturalBroken = "";
+  cloudBroken = "";
   const q = curQuote(); if (!q || q.ex) return;
   speak(q);
 };
 $("#btnAuto").onclick = () => {
   if (speaking && speaking.auto) { stopSpeaking(); return; }
   if (speaking) { speaking.auto = true; updateSpeak(); return; }   // already reading this one: keep going after it
-  naturalBroken = "";
+  cloudBroken = "";
   const q = curQuote(); if (!q || q.ex) return;
   speak(q, true);
 };
@@ -1003,75 +1020,59 @@ function fillVoices() {
   const sel = $("#f-voice"); if (!sel) return;
   const vs = englishVoices(), cur = pickVoice();
   sel.textContent = ""; sel.disabled = false;
-  if (typeof KWNatural !== "undefined") {
-    const g = document.createElement("optgroup"); g.label = "Natural voices";
-    for (const [v, name, who] of NATURAL_VOICES) g.appendChild(new Option(`${name} · ${who}`, "kokoro:" + v));
-    sel.appendChild(g);
-  }
+  const g = document.createElement("optgroup"); g.label = "Google voices (need internet)";
+  for (const [v, name, who] of GOOGLE_VOICES) g.appendChild(new Option(`${name} · ${who}`, "google:" + v));
+  sel.appendChild(g);
   const g2 = document.createElement("optgroup"); g2.label = "iPhone voices";
   if (!vs.length) g2.appendChild(new Option(speech ? "Phone's default voice" : "Not available on this phone", ""));
   for (const v of vs) g2.appendChild(new Option(voiceLabel(v), v.voiceURI));
   sel.appendChild(g2);
-  sel.value = chosenNatural() ? store.get("voice", "") : cur ? cur.voiceURI : "";
-  drawNatural();
-  // what this phone shares with the app, to tell whether a downloaded voice made it through
-
+  sel.value = chosenCloud() ? store.get("voice", "") : cur ? cur.voiceURI : "";
+  drawCloud();
   const rate = String(Number(store.get("rate", 1)) || 1);
   $$("[data-rate]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rate === rate)));
 }
 if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", fillVoices) : (speech.onvoiceschanged = fillVoices);
-// how the natural voice is doing, under the voice list
-function drawNatural() {
-  const n = $("#naturalNote"); if (!n || typeof KWNatural === "undefined") return;
-  const h = KWNatural.history;
-  $("#voiceLog").hidden = !chosenNatural() || !h.length;
-  $("#voiceLogText").textContent = h.join("\n");
-  const st = KWNatural.state, pace = KWNatural.pace;
-  if (chosenNatural() && KWNatural.problem && st !== "loading") { n.textContent = `The natural voice had a problem: ${KWNatural.problem}. The iPhone voice reads instead until you pick a voice again or reopen the app.`; return; }
-  n.textContent = st === "loading" ? `Downloading the natural voice… ${Math.round(KWNatural.progress * 100)}%. Keep the app open until it's done.`
-    : st === "warming" ? "Getting the natural voice ready…"
-    : st === "ready" ? (pace > 1.1 ? "This phone makes the natural voice a little slower than it speaks, so there may be short pauses." : "The natural voice is on this phone and works offline.")
-    : st === "error" ? KWNatural.error + (KWNatural.problem ? ` (${KWNatural.problem})` : "")
-    : KWNatural.downloaded ? "The natural voice is on this phone and works offline."
-    : chosenNatural() ? "" : "The natural voices sound the most lifelike. The first one you pick downloads once (about 115 MB, best on Wi-Fi), then works offline.";
+// how Google's voice is doing, under the voice list
+function drawCloud() {
+  const n = $("#naturalNote"); if (!n) return;
+  $("#voiceLog").hidden = !chosenCloud() || !cloudLog.length;
+  $("#voiceLogText").textContent = cloudLog.join("\n");
+  n.textContent = !chosenCloud() ? "Google's voices sound the most natural. They need the internet."
+    : !S.src ? "Connect your Google Doc first: Google's voices come through your Apps Script."
+    : cloudProblem ? `Google's voice had a problem: ${cloudProblem}.`
+    : "Google's voices need the internet. Offline, the iPhone voice reads.";
 }
-if (typeof KWNatural !== "undefined") KWNatural.on(drawNatural);
-let sampleWanted = false, sampleSeq = 0, sampleTimer = 0;
-function playNaturalSample() {
+let sampleSeq = 0, sampleTimer = 0;
+function playCloudSample() {
   const my = ++sampleSeq;
-  KWNatural.clear([]);   // forget a sample still waiting for an earlier pick
-  const voice = naturalVoice();
-  KWNatural.make("This is how your quotes will sound.", voice, Number(store.get("rate", 1)) || 1).then(c => {
-    if (my !== sampleSeq || speaking) { URL.revokeObjectURL(c.url); return; }
-    playClip(c.url).then(how => {
-      URL.revokeObjectURL(c.url);
+  cloudSpeech(["This is how your quotes will sound."], cloudVoice(), Number(store.get("rate", 1)) || 1).then(([url]) => {
+    if (my !== sampleSeq || speaking) { URL.revokeObjectURL(url); return; }
+    playClip(url).then(how => {
+      URL.revokeObjectURL(url);
       if (my === sampleSeq && !speaking) stopKeepAwake();
-      if (how !== "ended" && how !== "stopped") { KWNatural.report(how); toast(`The sample didn't play (${how}).`, 3600); }
+      if (how !== "ended" && how !== "stopped") toast(`The sample didn't play (${how}).`, 3600);
     });
-  }, e => { if (my === sampleSeq && e.message !== "dropped" && e.message !== "restarted") toast(`The sample couldn't be made (${e.message}).`, 3600); });
+  }, e => { if (my === sampleSeq) { cloudProblem = cloudMsg(e); cloudNote("problem: " + cloudProblem); toast(`The sample didn't work: ${cloudProblem}.`, 4600); } });
 }
-if (typeof KWNatural !== "undefined") KWNatural.on(() => {
-  if (sampleWanted && KWNatural.state === "ready") { sampleWanted = false; if ($("#sheetSettings").open && chosenNatural()) playNaturalSample(); }
-});
 $("#f-voice").onchange = e => {
   store.set("voice", e.target.value);
   stopSpeaking(); if (speech) speech.cancel();
-  if (chosenNatural()) {
-    naturalBroken = ""; naturalRetried = "";
-    playSilence();   // lets the sample play when it's ready
-    KWNatural.start(); drawNatural();
+  sampleSeq++; clearTimeout(sampleTimer);
+  if (chosenCloud()) {
+    cloudBroken = ""; cloudProblem = ""; drawCloud();
+    playSilence();   // lets the sample play when it arrives
     // iPhones report every voice the picker passes: the sample waits until it settles
-    sampleSeq++; clearTimeout(sampleTimer);
-    sampleTimer = setTimeout(() => { if (KWNatural.state === "ready") playNaturalSample(); else sampleWanted = true; }, 700);
+    sampleTimer = setTimeout(playCloudSample, 700);
     return;
   }
+  drawCloud();
   // a short sample so you can hear the voice
   const v = pickVoice(); if (!speech || !v) return;
   const u = new SpeechSynthesisUtterance("This is how quotes will sound."); u.voice = v; u.lang = v.lang; u.rate = Number(store.get("rate", 1)) || 1;
   speech.speak(u);
 };
 $$("[data-rate]").forEach(b => b.onclick = () => { store.set("rate", Number(b.dataset.rate)); fillVoices(); });
-setTimeout(() => { if (chosenNatural() && KWNatural.downloaded) KWNatural.start(); }, 4000);
 $("#btnFav").onclick = () => { const q = curQuote(); if (q && !isFav(q)) burst(); toggleFav(q); };
 $("#btnShare").onclick = async () => {
   const c = cards[current]; if (!c || !c.qid) return;
@@ -1755,7 +1756,11 @@ async function uploadPhotos(files) {
 /* ============ boot ============ */
 updateTabs();
 if (S.doc && S.doc.text) S.quotes = new Map(parseDocText(S.doc.text).map((p, i) => [p.k, { id: p.k, t: p.t, a: p.a, i }]));
-takeHashQuote();
+if (!takeHashQuote() && !openFirst) {
+  // opened again within 15 minutes (or the iPhone reloaded it): back to the same card
+  const place = store.get("place", null);
+  if (place && Date.now() - place.at < 15 * 60e3 && place.m === S.mode) openFirst = place.id;
+}
 updateCount(); resetFeed(); placeTrack(0, 0);
 if (S.mode === "sermons" && !S.unlocked) setTimeout(() => askPin(() => showTab("sermons", 0)), 300);
 // photos load after the first screens are built, so give those screens a fresh pick once they're in
