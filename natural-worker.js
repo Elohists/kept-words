@@ -1,8 +1,21 @@
 /* Words of Life — makes speech with the natural voice (Kokoro, Apache-2.0), away from the page so
    scrolling stays smooth. The library and its runtime are in tts/ (served by this site); the voice model
    (~92 MB) comes from Hugging Face once and is kept on the phone by the library's own cache. */
-import { KokoroTTS, env } from "./tts/kokoro.web.js";
-env.wasmPaths = new URL("./tts/", import.meta.url).href;
+// iPhones (Safari) can't loop over a stream with "for await", which the library does when it unpacks its
+// pronunciation dictionary ("undefined is not a function"); this teaches streams how, before the library loads
+if (typeof ReadableStream !== "undefined" && !ReadableStream.prototype[Symbol.asyncIterator]) {
+  ReadableStream.prototype[Symbol.asyncIterator] = async function* () {
+    const reader = this.getReader();
+    try { for (;;) { const { done, value } = await reader.read(); if (done) return; yield value; } }
+    finally { reader.releaseLock(); }
+  };
+}
+// loaded after the fix above (a plain import would run first)
+let KokoroTTS = null;
+const lib = import("./tts/kokoro.web.js").then(m => {
+  m.env.wasmPaths = new URL("./tts/", import.meta.url).href;
+  KokoroTTS = m.KokoroTTS;
+});
 
 const MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
 let tts = null, loading = null, queue = [], busy = false;
@@ -20,12 +33,12 @@ function wav16(samples, rate) {
 }
 
 function load() {
-  if (!loading) loading = KokoroTTS.from_pretrained(MODEL, {
+  if (!loading) loading = lib.then(() => KokoroTTS.from_pretrained(MODEL, {
     dtype: "q8", device: "wasm",
     progress_callback: p => {
       if (p.status === "progress" && /\.onnx$/.test(p.file || "")) self.postMessage({ type: "progress", loaded: p.loaded, total: p.total });
     },
-  }).then(t => { tts = t; self.postMessage({ type: "ready" }); return t; })
+  })).then(t => { tts = t; self.postMessage({ type: "ready" }); return t; })
     .catch(err => { loading = null; self.postMessage({ type: "failed", error: String(err && err.message || err) }); throw err; });
   return loading;
 }
