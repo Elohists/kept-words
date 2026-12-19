@@ -8,7 +8,10 @@ const NATURAL_VOICES = [
   ["am_puck", "Puck", "American man"], ["bm_george", "George", "British man"],
 ];
 const KWNatural = (() => {
-  let lastProblem = "";
+  let lastProblem = "", startedAt = 0;
+  // a short record of what happened, shown under "Voice details" in Settings (for screenshots when something goes wrong)
+  const history = [];
+  const note = t => { const d = new Date(); history.push(`${d.toTimeString().slice(0, 8)} ${t}`); if (history.length > 14) history.shift(); };
   let worker = null, state = "none", loaded = 0, total = 0, error = "", seq = 0, speedLog = [];
   const jobs = new Map(), listeners = new Set();
   const emit = () => listeners.forEach(f => { try { f(); } catch {} });
@@ -16,12 +19,13 @@ const KWNatural = (() => {
   function start() {
     if (worker) return;
     try { worker = new Worker("natural-worker.js", { type: "module" }); }
-    catch (e) { state = "error"; error = "This phone can't run the natural voice."; emit(); return; }
+    catch (e) { state = "error"; error = "This phone can't run the natural voice."; note("couldn't start: " + e.message); emit(); return; }
+    startedAt = performance.now(); note(remembered() ? "starting (saved on phone)" : "starting the download");
     worker.onmessage = e => {
       const m = e.data || {};
       if (m.type === "progress") { state = "loading"; loaded = m.loaded || 0; total = m.total || total; emit(); }
       else if (m.type === "ready") {
-        state = "ready"; error = "";
+        state = "ready"; error = ""; note(`ready in ${((performance.now() - startedAt) / 1000).toFixed(1)} s`);
         try { localStorage.setItem("kw.naturalReady", "1"); } catch {}
         saveRuntime();
         emit();
@@ -30,18 +34,19 @@ const KWNatural = (() => {
         error = navigator.onLine ? "The natural voice couldn't be downloaded. Try again in a moment." : "The natural voice needs the internet once to download.";
         for (const j of jobs.values()) j.reject(new Error(error));
         jobs.clear(); worker.terminate(); worker = null; emit();
-      } else if (m.type === "problem") { lastProblem = m.error; emit();
+      } else if (m.type === "problem") { lastProblem = m.error; note("problem: " + m.error); emit();
       } else if (m.type === "audio" || m.type === "error") {
         const j = jobs.get(m.id); if (!j) return;
         jobs.delete(m.id);
         if (m.type === "audio") {
           speedLog.push(m.ms / 1000 / Math.max(.2, m.secs)); if (speedLog.length > 12) speedLog.shift();
+          note(`made ${m.secs.toFixed(1)} s of speech in ${(m.ms / 1000).toFixed(1)} s`);
           j.resolve({ url: URL.createObjectURL(m.blob), secs: m.secs });
-        } else { lastProblem = m.error; j.reject(new Error(m.error)); }
+        } else { lastProblem = m.error; note("couldn't make speech: " + m.error); j.reject(new Error(m.error)); }
       }
     };
     worker.onerror = e => {
-      lastProblem = (e && e.message) || "the voice stopped";
+      lastProblem = (e && e.message) || "the voice stopped"; note("stopped: " + lastProblem);
       state = "error"; error = "The natural voice stopped working. Close the app and open it again.";
       for (const j of jobs.values()) j.reject(new Error(error));
       jobs.clear(); try { worker.terminate(); } catch {} worker = null; emit();
@@ -84,7 +89,17 @@ const KWNatural = (() => {
     get progress() { return total ? Math.min(1, loaded / total) : 0; },
     get error() { return error; },
     get problem() { return lastProblem; },
-    report(p) { lastProblem = p; emit(); },
+    get history() { return history.slice(); },
+    note: t => { note(t); emit(); },
+    // start over: a stuck voice (or one the iPhone shut down to save memory) gets a fresh start, from the phone's copy
+    restart() {
+      note("restarting");
+      for (const j of jobs.values()) j.reject(new Error("restarted"));
+      jobs.clear();
+      if (worker) { try { worker.terminate(); } catch {} worker = null; }
+      state = "none"; error = ""; start();
+    },
+    report(p) { lastProblem = p; note("problem: " + p); emit(); },
     get downloaded() { return remembered(); },
     // seconds of work per second of speech, lately (under 1 keeps up with reading)
     get pace() { return speedLog.length ? speedLog.reduce((a, b) => a + b, 0) / speedLog.length : 0; },

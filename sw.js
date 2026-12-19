@@ -1,6 +1,6 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.6.3";
+const VERSION = "kw-1.6.4";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "natural.js", "natural-worker.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
