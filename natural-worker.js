@@ -1,6 +1,9 @@
 /* Words of Life — makes speech with the natural voice (Kokoro, Apache-2.0), away from the page so
    scrolling stays smooth. The library and its runtime are in tts/ (served by this site); the voice model
    (~92 MB) comes from Hugging Face once and is kept on the phone by the library's own cache. */
+// tts/kokoro-1.2.1-mt.web.js is kokoro-js 1.2.1's kokoro.web.js with one change: the voice engine uses up to 4
+// threads (cores) instead of half the cores, when the app is cross-origin isolated (sw.js). Measured: 4 threads
+// made speech ~1.8× faster than 1, 2 threads ~1.4×.
 // iPhones (Safari) can't loop over a stream with "for await", which the library does when it unpacks its
 // pronunciation dictionary ("undefined is not a function"); this teaches streams how, before the library loads
 if (typeof ReadableStream !== "undefined" && !ReadableStream.prototype[Symbol.asyncIterator]) {
@@ -12,7 +15,7 @@ if (typeof ReadableStream !== "undefined" && !ReadableStream.prototype[Symbol.as
 }
 // loaded after the fix above (a plain import would run first)
 let KokoroTTS = null;
-const lib = import("./tts/kokoro.web.js").then(m => {
+const lib = import("./tts/kokoro-1.2.1-mt.web.js").then(m => {
   m.env.wasmPaths = new URL("./tts/", import.meta.url).href;
   KokoroTTS = m.KokoroTTS;
 });
@@ -38,7 +41,7 @@ function load() {
     progress_callback: p => {
       if (p.status === "progress" && /\.onnx$/.test(p.file || "")) self.postMessage({ type: "progress", loaded: p.loaded, total: p.total });
     },
-  })).then(t => { tts = t; self.postMessage({ type: "ready" }); return t; })
+  })).then(t => { tts = t; self.postMessage({ type: "ready", threads: self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1, isolated: !!self.crossOriginIsolated }); return t; })
     .catch(err => { loading = null; self.postMessage({ type: "failed", error: String(err && err.message || err) }); throw err; });
   return loading;
 }

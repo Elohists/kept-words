@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.6.4";
+const APP_VERSION = "1.6.5";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -792,7 +792,13 @@ function trackFor(q) {
   const k = trackKey(q.id); let t = natTracks.get(k);
   if (!t) {
     const speed = Number(store.get("rate", 1)) || 1;
-    t = { k, clips: spokenParts(q, 160).map(text => KWNatural.make(text, naturalVoice(), speed)) };
+    const parts = spokenParts(q, 160);
+    // the first piece is cut at a comma when it's long, so the voice starts sooner
+    if (parts[0] && parts[0].length > 70) {
+      const m = parts[0].slice(20, 90).search(/[,;—–]\s/);
+      if (m >= 0) { const at = 20 + m + 1; parts.splice(0, 1, parts[0].slice(0, at).trim(), parts[0].slice(at).trim()); }
+    }
+    t = { k, clips: parts.filter(Boolean).map(text => KWNatural.make(text, naturalVoice(), speed)) };
     natTracks.set(k, t);
   }
   return t;

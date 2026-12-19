@@ -1,6 +1,6 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.6.4";
+const VERSION = "kw-1.6.5";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "natural.js", "natural-worker.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
@@ -24,6 +24,16 @@ async function trim(name, max) {
   for (let i = 0; i < keys.length - max; i++) await c.delete(keys[i]);
 }
 
+// "cross-origin isolation": lets the natural voice use several of the phone's cores at once (SharedArrayBuffer).
+// GitHub Pages can't send these headers, so the service worker adds them to the app's own files.
+function isolate(res) {
+  if (!res || res.type !== "basic" || res.status === 0) return res;
+  const h = new Headers(res.headers);
+  h.set("Cross-Origin-Opener-Policy", "same-origin");
+  h.set("Cross-Origin-Embedder-Policy", "require-corp");
+  h.set("Cross-Origin-Resource-Policy", "same-origin");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+}
 self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
@@ -37,7 +47,7 @@ self.addEventListener("fetch", e => {
     e.respondWith(caches.open(big).then(c => c.match(req, { ignoreSearch: true }).then(r => r || fetch(req).then(res => {
       if (res.ok) c.put(req, res.clone());
       return res;
-    }))));
+    }))).then(isolate));
     return;
   }
   // app files: try the network first so updates arrive, fall back to the saved copy offline
@@ -45,13 +55,14 @@ self.addEventListener("fetch", e => {
     e.respondWith(fetch(req, { cache: "no-cache" }).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
       return res;
-    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html"))));
+    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html"))).then(isolate));
     return;
   }
   // fonts: saved copy first
   if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
-    e.respondWith(caches.match(req).then(r => r || fetch(req).then(res => {
-      const copy = res.clone(); caches.open(RUNTIME).then(c => c.put(req, copy)); return res;
+    e.respondWith(caches.match(req).then(r => (r && r.type !== "opaque") ? r : fetch(req).then(res => {
+      if (res.type !== "opaque") { const copy = res.clone(); caches.open(RUNTIME).then(c => c.put(req, copy)); }
+      return res;
     })));
     return;
   }

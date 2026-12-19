@@ -25,12 +25,13 @@ const KWNatural = (() => {
       const m = e.data || {};
       if (m.type === "progress") { state = "loading"; loaded = m.loaded || 0; total = m.total || total; emit(); }
       else if (m.type === "ready") {
-        state = "ready"; error = ""; note(`ready in ${((performance.now() - startedAt) / 1000).toFixed(1)} s`);
+        state = "ready"; error = "";
+        note(`ready in ${((performance.now() - startedAt) / 1000).toFixed(1)} s · ${m.threads} thread${m.threads === 1 ? "" : "s"} of ${navigator.hardwareConcurrency || "?"} cores${m.isolated ? "" : " (not isolated)"} · ${"gpu" in navigator ? "WebGPU available" : "no WebGPU"}`);
         try { localStorage.setItem("kw.naturalReady", "1"); } catch {}
         saveRuntime();
         emit();
       } else if (m.type === "failed") {
-        state = "error";
+        state = "error"; note("couldn't load: " + m.error);
         error = navigator.onLine ? "The natural voice couldn't be downloaded. Try again in a moment." : "The natural voice needs the internet once to download.";
         for (const j of jobs.values()) j.reject(new Error(error));
         jobs.clear(); worker.terminate(); worker = null; emit();
@@ -60,10 +61,10 @@ const KWNatural = (() => {
   // from it); this makes sure they're in it, even if they were loaded before the service worker took over
   function saveRuntime() {
     if (!("caches" in self)) return;
-    caches.open("kw-tts").then(c => Promise.all(["kokoro.web.js", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"].map(f => {
+    caches.open("kw-tts").then(c => Promise.all(["kokoro-1.2.1-mt.web.js", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"].map(f => {
       const u = new URL("tts/" + f, location.href).href;
       return c.match(u).then(r => r || c.add(u));
-    }))).catch(() => {});
+    })).then(() => c.delete(new URL("tts/kokoro.web.js", location.href).href))).catch(() => {});   // the copy before 1.6.5
   }
   // a clip of speech: resolves to {url, secs}; jobs run in the order they're asked for
   function make(text, voice, speed) {
