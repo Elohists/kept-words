@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.4.9";
+const APP_VERSION = "1.5.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -606,6 +606,9 @@ function updateDock() {
   $("#btnFav").setAttribute("aria-label", fav ? "Remove from favorites" : "Add to favorites");
   $("#btnFav").disabled = !q || !!q.ex;
   $("#btnMore").disabled = !q || !!q.ex;
+  $("#btnSpeak").disabled = !q || !!q.ex || !speech;
+  // moving to another card or tab stops the reading
+  if (speaking && (!q || q.id !== speaking.id)) stopSpeaking();
 }
 function updateCount() {
   const n = (S.mode === "sermons" ? S.sermons : S.mode === "excerpts" ? S.excerpts : S.quotes).size;
@@ -651,6 +654,121 @@ const quoteText = q => q.x
   : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
   : `“${q.t}”${q.a ? "\n— " + q.a : ""}`;
+
+/* ============ reading aloud ============
+   The speaker button reads the quote, excerpt or sermon on screen with the phone's own voices
+   (works offline). Scripture references are read out in full ("Psalm 121, verses 1 to 2").
+   Reading stops when you move to another card, switch tabs or leave the app. */
+const SAY = { "Ahnsahnghong": "Ahn Sahng-hong" };   // names voices get wrong, as they should be said
+const speech = window.speechSynthesis || null;
+let speaking = null;   // {id, parts} while reading
+function sayRef(r) {
+  const ps = typeof parseRefs === "function" ? parseRefs(r) : [];
+  if (!ps.length) return r;
+  const ord = { 1: "First", 2: "Second", 3: "Third" };
+  return ps.map(p => {
+    let n = BIBLE_BOOKS[p.b].replace(/^([1-3]) /, (_, d) => ord[d] + " ");
+    if (n === "Psalms" && p.c2 === p.c) n = "Psalm";
+    if (!p.v) return `${n} ${p.c}` + (p.c2 !== p.c ? ` to ${p.c2}` : "");
+    if (p.c2 !== p.c) return `${n} ${p.c}, verse ${p.v}, to chapter ${p.c2}, verse ${p.v2}`;
+    if (p.open || p.v2 >= 999) return `${n} ${p.c}, from verse ${p.v}`;
+    return `${n} ${p.c}, ` + (p.v2 !== p.v ? `verses ${p.v} to ${p.v2}` : `verse ${p.v}`);
+  }).join("; ");
+}
+function spokenParts(q) {
+  const parts = [];
+  if (q.x) {
+    if (q.lead) parts.push(q.lead);
+    parts.push(q.title === "Chapter Introduction" ? "Chapter Introduction. " + q.chapter : q.title);
+    for (const l of q.lines) { if (l.r) parts.push(sayRef(l.r) + "."); if (l.t) parts.push(l.t); }
+  } else if (q.s) {
+    parts.push(q.title);
+    for (const l of q.lines) parts.push((l.r ? sayRef(l.r) + ". " : "") + l.t);
+  } else {
+    parts.push(q.t);
+    if (q.a) parts.push(q.a);
+  }
+  // short pieces, one or two sentences each: iPhones can stop partway through very long ones
+  const out = [];
+  for (let p of parts) {
+    for (const [k, v] of Object.entries(SAY)) p = p.split(k).join(v);
+    // references inside a sentence: "(Mal 3:8–9, 2 Ch 31:4–21)" → "(Malachi 3, verses 8 to 9; Second Chronicles 31, …)"
+    p = p.replace(/\(([^()]*\d+\s*:\s*\d[^()]*)\)/g, (m, r) => { const t = sayRef(r); return t === r ? m : "(" + t + ")"; });
+    const sentences = p.replace(/\s+/g, " ").trim().match(/[^.!?;:]+[.!?;:]*["”’)]*\s*/g) || [];
+    let cur = "";
+    for (const s of sentences) {
+      if (cur && (cur + s).length > 220) { out.push(cur.trim()); cur = ""; }
+      cur += s;
+    }
+    if (cur.trim()) out.push(cur.trim());
+  }
+  return out.filter(t => /[\p{L}\p{N}]/u.test(t));
+}
+function englishVoices() {
+  if (!speech) return [];
+  const rank = v => (/premium/i.test(v.name) ? 0 : /enhanced/i.test(v.name) ? 1 : /^(Ava|Samantha|Zoe|Evan|Nathan|Allison|Susan|Tom|Karen|Daniel|Moira|Serena)\b/.test(v.name) ? 2 : 3)
+    + (/en[-_]US/i.test(v.lang) ? 0 : .5);
+  return speech.getVoices().filter(v => /^en\b|^en[-_]/i.test(v.lang) && !/novelty|eloquence|bells|bad news|bahh|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|ralph|kathy|grandma|grandpa|rocko|shelley|flo|eddy|reed|sandy/i.test(v.name))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+function pickVoice() {
+  const vs = englishVoices(), want = store.get("voice", "");
+  return vs.find(v => v.voiceURI === want) || vs[0] || null;
+}
+function stopSpeaking() {
+  if (!speaking) return;
+  speaking = null;
+  if (speech) speech.cancel();
+  updateSpeak();
+}
+function updateSpeak() {
+  const b = $("#btnSpeak"); const on = !!speaking;
+  b.setAttribute("aria-pressed", String(on));
+  b.setAttribute("aria-label", on ? "Stop reading" : "Read aloud");
+}
+function speak(q) {
+  if (!speech || !q) return;
+  speech.cancel();
+  const parts = spokenParts(q); if (!parts.length) return;
+  const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
+  const me = { id: q.id, parts: [] };
+  speaking = me; updateSpeak();
+  parts.forEach((t, i) => {
+    const u = new SpeechSynthesisUtterance(t);
+    if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
+    u.rate = rate;
+    if (i === parts.length - 1) u.onend = () => { if (speaking === me) { speaking = null; updateSpeak(); } };
+    u.onerror = e => { if (speaking === me && e.error !== "interrupted" && e.error !== "canceled") { speaking = null; updateSpeak(); } };
+    me.parts.push(u);   // kept so iPhones don't drop them before they're spoken
+    speech.speak(u);
+  });
+}
+$("#btnSpeak").onclick = () => {
+  if (speaking) { stopSpeaking(); return; }
+  const q = curQuote(); if (!q || q.ex) return;
+  speak(q);
+};
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") stopSpeaking(); });
+function fillVoices() {
+  const sel = $("#f-voice"); if (!sel) return;
+  const vs = englishVoices(), cur = pickVoice();
+  sel.textContent = "";
+  if (!vs.length) { sel.add(new Option(speech ? "Phone's default voice" : "Not available on this phone", "")); sel.disabled = !speech; }
+  else { sel.disabled = false; for (const v of vs) sel.add(new Option(v.name.replace(/\s*\((English|[^)]*United States)\)/i, "") + (/en[-_]US/i.test(v.lang) ? "" : ` (${v.lang.replace("_", "-")})`), v.voiceURI)); }
+  if (cur) sel.value = cur.voiceURI;
+  const rate = String(Number(store.get("rate", 1)) || 1);
+  $$("[data-rate]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rate === rate)));
+}
+if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", fillVoices) : (speech.onvoiceschanged = fillVoices);
+$("#f-voice").onchange = e => {
+  store.set("voice", e.target.value);
+  // a short sample so you can hear the voice
+  const v = pickVoice(); if (!speech || !v) return;
+  stopSpeaking(); speech.cancel();
+  const u = new SpeechSynthesisUtterance("This is how quotes will sound."); u.voice = v; u.lang = v.lang; u.rate = Number(store.get("rate", 1)) || 1;
+  speech.speak(u);
+};
+$$("[data-rate]").forEach(b => b.onclick = () => { store.set("rate", Number(b.dataset.rate)); fillVoices(); });
 $("#btnFav").onclick = () => { const q = curQuote(); if (q && !isFav(q)) burst(); toggleFav(q); };
 $("#btnShare").onclick = async () => {
   const c = cards[current]; if (!c || !c.qid) return;
@@ -1231,7 +1349,7 @@ $("#notifToggle").onclick = () => (store.get("notif", {}).on && Notification.per
 }));
 
 /* settings */
-function openSettings() { syncSettings(); renderPhotos(); fillHours(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); }
+function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoices(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); }
 function renderSync() {
   if (!$("#sheetSettings").open) return;
   const note = $("#syncNote"), btn = $("#syncNow"), open = $("#openDoc");

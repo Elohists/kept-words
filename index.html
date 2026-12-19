@@ -47,6 +47,10 @@
     <button class="ibtn" id="btnFav" aria-label="Favorite" aria-pressed="false">
       <svg class="ic-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.4 7.7 3.6 4.5 7 4.5c2.1 0 3.6 1.2 5 3 1.4-1.8 2.9-3 5-3 3.4 0 5.6 3.2 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4z"/></svg>
     </button>
+    <button class="ibtn" id="btnSpeak" aria-label="Read aloud" aria-pressed="false">
+      <svg class="ic-speak" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18.2 6.4a8 8 0 0 1 0 11.2"/></svg>
+      <svg class="ic-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/></svg>
+    </button>
     <button class="ibtn" id="btnShare" aria-label="Share or save as a picture">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14.5V3.8M8 7.5l4-4 4 4"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5"/></svg>
     </button>
@@ -220,6 +224,15 @@
         <button data-font="sans" aria-pressed="false">Modern</button>
         <button data-font="script" class="f-script" aria-pressed="false">Handwritten</button>
       </div>
+    </div>
+    <div class="field"><span>Reading aloud</span>
+      <select id="f-voice" class="hoursel voicesel" aria-label="Voice for reading aloud"></select>
+      <div class="segctl" role="group" aria-label="Reading speed">
+        <button data-rate="0.85" aria-pressed="false">Slower</button>
+        <button data-rate="1" aria-pressed="true">Normal</button>
+        <button data-rate="1.15" aria-pressed="false">Faster</button>
+      </div>
+      <p class="note" id="voiceNote">Tap the speaker button to hear what's on screen. For more natural voices, download one on your iPhone in Settings → Accessibility → Spoken Content → Voices → English (choose an Enhanced or Premium voice), then pick it here.</p>
     </div>
     <div class="field" id="hiddenField" hidden><span>Hidden quotes</span>
       <p class="note" id="hiddenNote"></p>

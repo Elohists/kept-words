@@ -38,6 +38,11 @@ Read README.md first for the architecture and the owner's setup.
 - The service worker keeps `bible/bsb.json` in its own cache (`kw-bible`, cache-first, kept through version bumps); if the text ever changes, give the file a new name. The app downloads it in the background 20 s after opening if it isn't saved yet.
 - app.js is one closed function, so bible.js finds `#track` itself. It listens in the capture phase so a tap on a ref doesn't hide the buttons or count toward double-tap favorite; while the bubble is open, a tap elsewhere only closes it. The bubble lives in `#stage` (absolute, not fixed).
 
+## Reading aloud
+- The dock's speaker button (`#btnSpeak`) reads the card on screen with the phone's own voices (`speechSynthesis`, works offline): quotes (text, then author), excerpts (lead-in, title, body) and sermons (title, lines). Scripture refs, on their own lines or in parentheses inside a sentence, are read in full via `parseRefs` from `bible.js` ("First Chronicles 13, verses 6 to 14"). `SAY` fixes names voices get wrong (Ahnsahnghong → "Ahn Sahng-hong").
+- Text is split into pieces of one or two sentences (≤ ~220 chars) because iPhones can stop partway through long utterances; the utterances are kept in an array so they aren't dropped.
+- Reading stops when the card on screen changes (in `updateDock`), on a tab switch, or when the app goes to the background. Settings → Reading aloud: voice (English voices, Premium/Enhanced first; `kw.voice`) and speed (`kw.rate` 0.85 / 1 / 1.15); picking a voice plays a short sample.
+
 ## The full-screen layout (iPhone)
 - Tested on an iPhone 16 Pro Max Home Screen app (lab/ screen test): with the see-through status bar
   (`black-translucent`), anything `position: fixed` (and built-in modal `<dialog>`s) is clipped 62 pt
