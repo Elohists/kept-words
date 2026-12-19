@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.5.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -715,6 +715,38 @@ function pickVoice() {
   const vs = englishVoices(), want = store.get("voice", "");
   return vs.find(v => v.voiceURI === want) || vs[0] || null;
 }
+/* Reading on after you leave the app: iPhones suspend a web app in the background unless it's playing
+   sound, so while reading, a silent sound plays on a loop. That also puts Words of Life on the lock screen
+   and in Control Center, where pausing stops the reading. */
+let keepAwake = null;
+function silentLoop() {
+  // one second of silence as a WAV file (8 kHz, 16-bit, mono)
+  const n = 8000, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
+  const w = (o, s) => [...s].forEach((ch, i) => d.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
+  d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 16000, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+  w(36, "data"); d.setUint32(40, n * 2, true);
+  const a = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+  a.loop = true; a.setAttribute("playsinline", "");
+  return a;
+}
+function startKeepAwake(q) {
+  try {
+    keepAwake = keepAwake || silentLoop();
+    const p = keepAwake.play(); if (p && p.catch) p.catch(() => {});
+    if ("mediaSession" in navigator) {
+      const title = q.x || q.s ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
+      navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
+        artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
+      navigator.mediaSession.playbackState = "playing";
+      for (const act of ["pause", "stop"]) try { navigator.mediaSession.setActionHandler(act, () => stopSpeaking()); } catch {}
+    }
+  } catch {}
+}
+function stopKeepAwake() {
+  try { if (keepAwake) keepAwake.pause(); } catch {}
+  if ("mediaSession" in navigator) try { navigator.mediaSession.playbackState = "none"; navigator.mediaSession.metadata = null; } catch {}
+}
 function stopSpeaking() {
   if (!speaking) return;
   speaking = null;
@@ -723,6 +755,7 @@ function stopSpeaking() {
 }
 function updateSpeak() {
   const b = $("#btnSpeak"); const on = !!speaking;
+  if (!on) stopKeepAwake();
   b.setAttribute("aria-pressed", String(on));
   b.setAttribute("aria-label", on ? "Stop reading" : "Read aloud");
 }
@@ -733,6 +766,7 @@ function speak(q) {
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
   const me = { id: q.id, parts: [] };
   speaking = me; updateSpeak();
+  startKeepAwake(q);   // started by the tap itself, so the iPhone allows it
   parts.forEach((t, i) => {
     const u = new SpeechSynthesisUtterance(t);
     if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
@@ -748,7 +782,6 @@ $("#btnSpeak").onclick = () => {
   const q = curQuote(); if (!q || q.ex) return;
   speak(q);
 };
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") stopSpeaking(); });
 function fillVoices() {
   const sel = $("#f-voice"); if (!sel) return;
   const vs = englishVoices(), cur = pickVoice();
