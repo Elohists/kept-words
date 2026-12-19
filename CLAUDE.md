@@ -56,6 +56,9 @@ Read README.md first for the architecture and the owner's setup.
 - iOS remembers the status bar style from when the app was added to the Home Screen; changing the meta tag
   only affects new installs.
 
+## Settings sheet
+- Kept short (the owner found it cluttered): sections Look (background, lettering; the photo strip shows only for Mix / My photos), Reading aloud, Notifications, Your docs (one row per doc with a refresh icon that spins while loading, plus Hidden), then the version. Notes are one line; don't add long explanations back. Tapping the version shows the screen measurements.
+
 ## Making a change
 - `docparse.js` is shared by the app (browser) and `scripts/notify.cjs` (Node). Keep it plain JS that works in both.
 - **Bump `VERSION` in `sw.js` (and `APP_VERSION` in `app.js`) on every change to app files**, or phones keep serving the old copy.

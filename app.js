@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.6.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -981,9 +981,7 @@ function fillVoices() {
   sel.value = chosenNatural() ? store.get("voice", "") : cur ? cur.voiceURI : "";
   drawNatural();
   // what this phone shares with the app, to tell whether a downloaded voice made it through
-  const good = vs.filter(v => voiceQuality(v)).map(voiceLabel);
-  $("#voiceFound").textContent = !speech ? "" : `iPhone voices: ${vs.length} English voice${vs.length === 1 ? "" : "s"} shared with the app` +
-    (good.length ? `, including ${good.join(", ")}.` : ". iPhones don't share the voices you download in Settings with web apps.");
+
   const rate = String(Number(store.get("rate", 1)) || 1);
   $$("[data-rate]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rate === rate)));
 }
@@ -994,9 +992,10 @@ function drawNatural() {
   const st = KWNatural.state, pace = KWNatural.pace;
   n.textContent = st === "loading" ? `Downloading the natural voice… ${Math.round(KWNatural.progress * 100)}%. Keep the app open until it's done.`
     : st === "warming" ? "Getting the natural voice ready…"
-    : st === "ready" ? "The natural voice is on this phone and works offline." + (pace > 1.1 ? " This phone makes it a little slower than it speaks, so there may be short pauses between sentences." : "")
+    : st === "ready" ? (pace > 1.1 ? "This phone makes the natural voice a little slower than it speaks, so there may be short pauses." : "The natural voice is on this phone and works offline.")
     : st === "error" ? KWNatural.error
-    : KWNatural.downloaded ? "The natural voice is on this phone." : "";
+    : KWNatural.downloaded ? "The natural voice is on this phone and works offline."
+    : chosenNatural() ? "" : "The natural voices sound the most lifelike. The first one you pick downloads once (about 115 MB, best on Wi-Fi), then works offline.";
 }
 if (typeof KWNatural !== "undefined") KWNatural.on(drawNatural);
 let sampleWanted = false;
@@ -1576,15 +1575,15 @@ async function turnOffNotifications() {
 async function renderNotif() {
   const st = store.get("notif", { on: false, quiet: [22, 7] });
   const on = !!st.on && pushSupported() && Notification.permission === "granted";
-  $("#notifToggle").textContent = notifBusy ? "One moment…" : on ? "Turn off hourly quotes" : "Turn on hourly quotes";
+  $("#notifToggle").textContent = notifBusy ? "…" : on ? "Turn off" : "Turn on";
   $("#notifToggle").disabled = notifBusy;
   $("#notifToggle").classList.toggle("primary", !on);
   $("#quietRow").hidden = !on && !(pushSupported() && standalone());
   let t;
-  if (!pushSupported() || !standalone()) t = "On iPhone, notifications work once Words of Life is on your Home Screen: in Safari tap Share, then Add to Home Screen, and open it from there.";
-  else if (Notification.permission === "denied") t = "Notifications are blocked for this app. Allow them in iPhone Settings → Notifications, under the name shown on its Home Screen icon.";
-  else if (on) t = "A random quote arrives at the top of every hour, except during quiet hours. Times can drift by a few minutes.";
-  else t = "Get a random quote from your collection every hour, with quiet hours overnight.";
+  if (!pushSupported() || !standalone()) t = "Works once the app is on your Home Screen (Safari → Share → Add to Home Screen)";
+  else if (Notification.permission === "denied") t = "Blocked. Allow them in iPhone Settings → Notifications";
+  else if (on) t = "On: a quote at the top of every hour";
+  else t = "A quote at the top of every hour";
   $("#notifNote").textContent = t;
 }
 function fillHours() {
@@ -1607,49 +1606,49 @@ function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoice
 function renderSync() {
   if (!$("#sheetSettings").open) return;
   const note = $("#syncNote"), btn = $("#syncNow"), open = $("#openDoc");
-  btn.disabled = S.loading || !S.src; btn.textContent = S.loading ? "Refreshing…" : "Refresh now";
+  btn.disabled = S.loading || !S.src; btn.classList.toggle("spin", !!S.loading);
   open.hidden = !(S.doc && S.doc.url); if (S.doc && S.doc.url) open.href = S.doc.url;
   if (!$("#f-src").matches(":focus")) $("#f-src").value = S.src || "";
-  if (!S.src) { note.textContent = "Not connected yet. Paste your connection link below."; return; }
-  let t = S.doc && S.doc.at ? `Reading “${S.doc.name || "your Google Doc"}”. Last updated ${ago(S.doc.at)}, ${fmt(S.quotes.size)} quotes.` : "Connected.";
-  t += " It checks for new quotes every time you open the app.";
-  if (S.error) t += " " + S.error;
-  const p = pending().length; if (p) t += ` ${fmt(p)} quote${p === 1 ? "" : "s"} written offline will be added when you're connected.`;
+  if (!S.src) { note.textContent = "Not connected yet. Add your connection link below."; $("#srcDetails").open = true; return; }
+  let t = S.doc && S.doc.at ? `${fmt(S.quotes.size)} quotes · updated ${ago(S.doc.at)}` : "Connected";
+  if (S.error) t += ". " + S.error;
+  const p = pending().length; if (p) t += ` · ${fmt(p)} waiting to be added`;
   note.textContent = t;
   // sermons
   let st;
-  if (S.sloading) st = "Checking your sermons doc…";
+  if (S.sloading) st = "Checking…";
   else if (S.serror) st = S.serror;
-  else if (S.sdoc && S.sdoc.at) st = `Reading “${S.sdoc.name || "your sermons doc"}”. ${fmt(S.sermons.size)} sermons, checked ${ago(S.sdoc.at)}. They update when you open Sermons.`;
-  else st = "Your sermons load the first time you open the Sermons tab.";
-  $("#sermonNote").textContent = st + (S.unlocked ? " The PIN was entered on this phone, so Sermons stay open." : " Enter the PIN once on this phone and Sermons stay open from then on.");
+  else if (S.sdoc && S.sdoc.at) st = `${fmt(S.sermons.size)} sermons · checked ${ago(S.sdoc.at)}`;
+  else st = S.unlocked ? "Load when you open Sermons" : "Open Sermons and enter the PIN once";
+  $("#sermonNote").textContent = st;
   let xt;
-  if (S.xloading) xt = "Checking your sermon books…";
+  if (S.xloading) xt = "Checking…";
   else if (S.xerror) xt = S.xerror;
-  else if (S.xdoc && S.xdoc.at) xt = `Reading ${(S.xdoc.names || []).map(n => "“" + n + "”").join(" and ") || "your sermon books"}. ${fmt(S.excerpts.size)} excerpts, checked ${ago(S.xdoc.at)}.`;
-  else xt = "Your excerpts load the first time you open the Excerpts tab.";
+  else if (S.xdoc && S.xdoc.at && S.excerpts.size) xt = `${fmt(S.excerpts.size)} excerpts · checked ${ago(S.xdoc.at)}`;
+  else xt = "Load when you open Excerpts";
   $("#excerptNote").textContent = xt;
-  $("#excerptRefresh").disabled = S.xloading || !S.src;
-  $("#sermonRefresh").disabled = S.sloading || !S.src;
+  $("#excerptRefresh").disabled = S.xloading || !S.src; $("#excerptRefresh").classList.toggle("spin", !!S.xloading);
+  $("#sermonRefresh").disabled = S.sloading || !S.src; $("#sermonRefresh").classList.toggle("spin", !!S.sloading);
 }
 $("#syncNow").onclick = () => refresh(true);
 $("#excerptRefresh").onclick = () => refreshExcerpts(true);
-$("#srcSave").onclick = () => { if (connect($("#f-src").value)) { $("details").open = false; renderSync(); } };
+$("#srcSave").onclick = () => { if (connect($("#f-src").value)) { $("#srcDetails").open = false; renderSync(); } };
+let showMeasures = false, photoBusy = false;
+$("#version").onclick = () => { showMeasures = !showMeasures; syncSettings(); };
 function syncSettings() {
   $$("[data-bg]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.bg === S.bg)));
   $$("[data-font]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.font === S.font)));
   const np = S.photos.length;
   const src = np ? `your ${fmt(np)} photo${np === 1 ? "" : "s"}` : "";
-  $("#bgNote").textContent = S.bg === "painted" ? "Every quote gets a freshly painted scene: mountains, lakes, oceans, night skies, auroras, misty forests, dunes and clouds."
-    : !src ? "Add a few photos below. Until then you'll see painted scenes."
-    : S.bg === "mix" ? `About half your quotes show ${src}; the rest get painted scenes.` : `Each quote shows one of ${src}.`;
+  // photos only matter (and only show) when they're used
+  $("#photoField").hidden = S.bg === "painted";
+  if (!photoBusy) $("#photoNote").textContent = !src ? "Add pictures from your camera roll. Until then you'll see painted scenes."
+    : S.bg === "mix" ? "About half your quotes show your photos; the rest get painted scenes. Photos stay on this phone." : "Photos stay on this phone.";
   const hidden = [...S.hidden].filter(k => S.quotes.has(k) || S.sermons.has(k) || S.excerpts.has(k)).length;
   $("#hiddenField").hidden = !hidden;
-  $("#hiddenNote").textContent = `${fmt(hidden)} item${hidden === 1 ? " is" : "s are"} hidden from your feed on this phone.`;
-  const favs = [...S.quotes.values()].filter(isFav).length, au = new Set([...S.quotes.values()].map(q => q.a).filter(Boolean)).size;
-  $("#setStats").textContent = S.quotes.size ? `${fmt(S.quotes.size)} quotes from ${fmt(au)} people · ${fmt(favs)} favorites` : "";
-  // screen measurements help when something doesn't fill the screen
-  $("#version").textContent = `Words of Life ${APP_VERSION} · screen ${screen.width}×${screen.height} · page ${window.innerWidth}×${window.innerHeight} · box ${boxHeight()} · stage ${stageH} · top ${probeBox().top}${standaloneMode() ? " · home screen" : ""}`;
+  $("#hiddenNote").textContent = `${fmt(hidden)} item${hidden === 1 ? "" : "s"} hidden from your feed`;
+  // screen measurements (they help when something doesn't fill the screen) show when the version is tapped
+  $("#version").textContent = showMeasures ? `Words of Life ${APP_VERSION} · screen ${screen.width}×${screen.height} · page ${window.innerWidth}×${window.innerHeight} · box ${boxHeight()} · stage ${stageH} · top ${probeBox().top}${standaloneMode() ? " · home screen" : ""}` : `Words of Life ${APP_VERSION}`;
 }
 function rebg(all) {
   eachView(() => cards.forEach((c, i) => { if ((all || view !== views[S.mode] || i !== current) && c.qid && c.kind !== "paper") { releaseBg(c); assignBg(c); } }));
@@ -1692,11 +1691,11 @@ async function shrink(file) {
 async function uploadPhotos(files) {
   let ok = 0;
   for (const [i, f] of files.entries()) {
-    $("#photoNote").textContent = `Adding photo ${i + 1} of ${files.length}…`;
+    photoBusy = true; $("#photoNote").textContent = `Adding photo ${i + 1} of ${files.length}…`;
     try { await idb.put({ id: "p" + Date.now().toString(36) + rid(4), blob: await shrink(f), c: Date.now() }); ok++; }
     catch (e) { console.warn(e); toast(`Couldn't add ${f.name || "that photo"}.`, 3000); }
   }
-  $("#photoNote").textContent = "Add pictures from your camera roll. They stay on this phone.";
+  photoBusy = false; syncSettings();
   await loadPhotos(); renderPhotos();
   if (ok && S.bg === "painted") { S.bg = "photos"; store.set("bg", S.bg); }
   syncSettings(); rebg();
