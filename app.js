@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.5.4";
+const APP_VERSION = "1.6.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -606,7 +606,7 @@ function updateDock() {
   $("#btnFav").setAttribute("aria-label", fav ? "Remove from favorites" : "Add to favorites");
   $("#btnFav").disabled = !q || !!q.ex;
   $("#btnMore").disabled = !q || !!q.ex;
-  $("#btnSpeak").disabled = $("#btnAuto").disabled = !q || !!q.ex || !speech;
+  $("#btnSpeak").disabled = $("#btnAuto").disabled = !q || !!q.ex || !(speech || chosenNatural());
   // moving to another card stops the reading, unless it's keeping going: then it reads the card you moved to.
   // Switching tabs always stops it.
   if (speaking && (!q || q.id !== speaking.id)) {
@@ -684,7 +684,7 @@ function sayRef(r) {
     return `${n} ${p.c}, ` + (p.v2 !== p.v ? `verses ${p.v} to ${p.v2}` : `verse ${p.v}`);
   }).join("; ");
 }
-function spokenParts(q) {
+function spokenParts(q, max = 220) {
   const parts = [];
   if (q.x) {
     if (q.lead) parts.push(q.lead);
@@ -706,7 +706,7 @@ function spokenParts(q) {
     const sentences = p.replace(/\s+/g, " ").trim().match(/[^.!?;:]+[.!?;:]*["”’)]*\s*/g) || [];
     let cur = "";
     for (const s of sentences) {
-      if (cur && (cur + s).length > 220) { out.push(cur.trim()); cur = ""; }
+      if (cur && (cur + s).length > max) { out.push(cur.trim()); cur = ""; }
       cur += s;
     }
     if (cur.trim()) out.push(cur.trim());
@@ -733,7 +733,7 @@ function pickVoice() {
 /* Reading on after you leave the app: iPhones suspend a web app in the background unless it's playing
    sound, so while reading, a silent sound plays on a loop. That also puts Words of Life on the lock screen
    and in Control Center, where pausing stops the reading. */
-let keepAwake = null;
+let keepAwake = null, silentURL = "";
 function silentLoop() {
   // one second of silence as a WAV file (8 kHz, 16-bit, mono)
   const n = 8000, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
@@ -741,14 +741,100 @@ function silentLoop() {
   w(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
   d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 16000, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
   w(36, "data"); d.setUint32(40, n * 2, true);
-  const a = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+  silentURL = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  const a = new Audio(silentURL);
   a.loop = true; a.setAttribute("playsinline", "");
   return a;
 }
+const player = () => (keepAwake = keepAwake || silentLoop());
+// silence between clips keeps the app awake in the background while the next one is being made
+function playSilence() {
+  const a = player(); a.onended = null;
+  if (a.loop && !a.paused && a.src === silentURL) return;
+  a.loop = true; a.src = silentURL; const p = a.play(); if (p && p.catch) p.catch(() => {});
+}
+let clipEnd = null;
+// play one clip of natural speech; resolves true when it has played to the end, false if stopped
+function playClip(url) {
+  return new Promise(res => {
+    const a = player(); clipEnd = res;
+    a.onended = () => { if (clipEnd === res) { clipEnd = null; res(true); } };
+    a.loop = false; a.src = url;
+    const p = a.play(); if (p && p.catch) p.catch(() => { if (clipEnd === res) { clipEnd = null; res(false); } });
+  });
+}
+function stopClip() { if (clipEnd) { const r = clipEnd; clipEnd = null; r(false); } }
+
+/* the natural voice (natural.js): chosen in Settings as "kokoro:<voice>" */
+const chosenNatural = () => /^kokoro:/.test(store.get("voice", "")) && typeof KWNatural !== "undefined";
+const naturalVoice = () => String(store.get("voice", "")).slice(7) || "af_heart";
+const natTracks = new Map();   // the clips of a card being read (and, when keeping going, the next one): key -> {k, clips}
+const trackKey = id => id + "|" + naturalVoice() + "|" + (Number(store.get("rate", 1)) || 1);
+function trackFor(q) {
+  const k = trackKey(q.id); let t = natTracks.get(k);
+  if (!t) {
+    const speed = Number(store.get("rate", 1)) || 1;
+    t = { k, clips: spokenParts(q, 160).map(text => KWNatural.make(text, naturalVoice(), speed)) };
+    natTracks.set(k, t);
+  }
+  return t;
+}
+function dropTracks(keep) {
+  for (const [k, t] of natTracks) if (!keep.includes(k)) {
+    natTracks.delete(k);
+    t.clips.forEach(pr => pr.then(c => URL.revokeObjectURL(c.url), () => {}));
+  }
+  if (typeof KWNatural !== "undefined") KWNatural.clear([].concat(...[...natTracks.values()].map(t => t.clips.map(c => c.jobId))));
+}
+function waitNatural(ms) {
+  return new Promise(res => {
+    if (KWNatural.state === "ready") { res(true); return; }
+    const t0 = Date.now();
+    const tick = () => {
+      if (KWNatural.state === "ready") res(true);
+      else if (KWNatural.state === "error" || Date.now() - t0 > ms) res(false);
+      else setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+// the card read after this one, when keeping going (its clips are made while this one plays)
+function upNext(id) {
+  const at = cards.findIndex(c => c.qid === id); if (at < 0) return null;
+  if (cards.length - at < 4) appendCards(hasPanel(cards[at]) ? 3 : 6);
+  for (let i = at + 1; i < cards.length; i++) { const q = cards[i].qid && getQ(cards[i].qid); if (q && !q.ex) return q; }
+  return null;
+}
+async function readNatural(me, id, q, onPart, done) {
+  const alive = () => speaking === me && me.id === id;
+  if (KWNatural.state !== "ready") {
+    playSilence();
+    if (KWNatural.state !== "warming") toast("Getting the natural voice ready…", 2600);
+    const ok = await waitNatural(60e3);
+    if (!alive()) return;
+    if (!ok) { stopSpeaking(); toast(KWNatural.error || "The natural voice isn't ready yet. Try again in a moment.", 3600); return; }
+  }
+  const t = trackFor(q), keep = [t.k];
+  if (me.auto) { const nq = upNext(id); if (nq) keep.push(trackFor(nq).k); }
+  dropTracks(keep);
+  for (let i = 0; i < t.clips.length; i++) {
+    if (!alive()) return;
+    const pr = t.clips[i];
+    if (!pr.ok) playSilence();
+    let clip;
+    try { clip = await pr; }
+    catch (e) { if (alive()) { stopSpeaking(); toast("Couldn't read this one aloud. " + (KWNatural.error || ""), 3200); } return; }
+    if (!alive()) return;
+    onPart(i, t.clips.length);
+    const finished = await playClip(clip.url);
+    if (!finished || !alive()) return;
+  }
+  natTracks.delete(t.k);   // (the next card's clips, made in the meantime, stay for keep-going)
+  done();
+}
 function startKeepAwake(q) {
   try {
-    keepAwake = keepAwake || silentLoop();
-    const p = keepAwake.play(); if (p && p.catch) p.catch(() => {});
+    playSilence();
     if ("mediaSession" in navigator) {
       const title = q.x || q.s ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
       navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
@@ -789,6 +875,7 @@ function stopSpeaking() {
   clearTimeout(speaking.next); clearTimeout(handMove);
   speaking = null;
   if (speech) speech.cancel();
+  stopClip(); if (natTracks.size) dropTracks([]);
   updateSpeak();
 }
 function updateSpeak() {
@@ -807,9 +894,20 @@ function updateSpeak() {
 }
 // auto: when this one is done, move to the next card and read that, until stopped
 function speak(q, auto) {
-  if (!speech || !q) return;
+  if (!q) return;
+  // the natural voice, once it's downloaded; the first time, the iPhone voice reads while it downloads
+  let natural = chosenNatural();
+  if (natural) {
+    KWNatural.start();
+    if (KWNatural.state === "loading" && !KWNatural.downloaded) {
+      natural = false;
+      toast(`The natural voice is downloading${KWNatural.progress ? ` (${Math.round(KWNatural.progress * 100)}%)` : ""}. The iPhone voice reads until it's ready.`, 3600);
+    } else if (KWNatural.state === "error") { natural = false; toast(KWNatural.error, 3200); }
+  }
+  if (!natural && !speech) return;
   if (speaking) clearTimeout(speaking.next);
-  speech.cancel();
+  if (speech) speech.cancel();
+  stopClip();
   const parts = spokenParts(q);
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
   const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0 };
@@ -819,20 +917,22 @@ function speak(q, auto) {
     if (speaking !== me || me.id !== id) return;
     // the sleep timer: once time's up, the one being read is finished and reading stops
     if (me.auto && sleepAt && Date.now() >= sleepAt) { stopSpeaking(); toast("Timer ended. Reading stopped.", 2600); return; }
-    if (me.auto) me.next = setTimeout(() => { if (speaking === me && me.id === id) autoNext(); }, 900);
+    if (me.auto) { playSilence(); me.next = setTimeout(() => { if (speaking === me && me.id === id) autoNext(); }, 900); }
     else { speaking = null; updateSpeak(); }
   };
   if (!parts.length) { done(); return; }
   // a long excerpt or sermon scrolls inside its panel as it's read
   const card = cards.find(c => c.qid === id), body = card && card.el.querySelector(".s-body");
+  const onPart = (i, n) => {
+    if (speaking !== me || me.id !== id || !body || body.scrollHeight <= body.clientHeight + 4) return;
+    body.scrollTo({ top: (body.scrollHeight - body.clientHeight) * i / n, behavior: "smooth" });
+  };
+  if (natural) { readNatural(me, id, q, onPart, done); return; }
   parts.forEach((t, i) => {
     const u = new SpeechSynthesisUtterance(t);
     if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "en-US";
     u.rate = rate;
-    u.onstart = () => {
-      if (speaking !== me || me.id !== id || !body || body.scrollHeight <= body.clientHeight + 4) return;
-      body.scrollTo({ top: (body.scrollHeight - body.clientHeight) * i / parts.length, behavior: "smooth" });
-    };
+    u.onstart = () => onPart(i, parts.length);
     if (i === parts.length - 1) u.onend = done;
     u.onerror = e => { if (speaking === me && me.id === id && e.error !== "interrupted" && e.error !== "canceled") { speaking = null; updateSpeak(); } };
     me.parts.push(u);   // kept so iPhones don't drop them before they're spoken
@@ -868,28 +968,61 @@ $("#btnAuto").onclick = () => {
 function fillVoices() {
   const sel = $("#f-voice"); if (!sel) return;
   const vs = englishVoices(), cur = pickVoice();
-  sel.textContent = "";
-  if (!vs.length) { sel.add(new Option(speech ? "Phone's default voice" : "Not available on this phone", "")); sel.disabled = !speech; }
-  else { sel.disabled = false; for (const v of vs) sel.add(new Option(voiceLabel(v), v.voiceURI)); }
-  if (cur) sel.value = cur.voiceURI;
+  sel.textContent = ""; sel.disabled = false;
+  if (typeof KWNatural !== "undefined") {
+    const g = document.createElement("optgroup"); g.label = "Natural voices";
+    for (const [v, name, who] of NATURAL_VOICES) g.appendChild(new Option(`${name} · ${who}`, "kokoro:" + v));
+    sel.appendChild(g);
+  }
+  const g2 = document.createElement("optgroup"); g2.label = "iPhone voices";
+  if (!vs.length) g2.appendChild(new Option(speech ? "Phone's default voice" : "Not available on this phone", ""));
+  for (const v of vs) g2.appendChild(new Option(voiceLabel(v), v.voiceURI));
+  sel.appendChild(g2);
+  sel.value = chosenNatural() ? store.get("voice", "") : cur ? cur.voiceURI : "";
+  drawNatural();
   // what this phone shares with the app, to tell whether a downloaded voice made it through
   const good = vs.filter(v => voiceQuality(v)).map(voiceLabel);
-  $("#voiceFound").textContent = !speech ? "" : `This iPhone shares ${vs.length} English voice${vs.length === 1 ? "" : "s"} with the app` +
-    (good.length ? `, including ${good.join(", ")}.` : ", none of them Enhanced or Premium.") +
-    " Just downloaded one? Close the app fully (swipe it away) and open it again: iPhones tell apps about new voices when they start.";
+  $("#voiceFound").textContent = !speech ? "" : `iPhone voices: ${vs.length} English voice${vs.length === 1 ? "" : "s"} shared with the app` +
+    (good.length ? `, including ${good.join(", ")}.` : ". iPhones don't share the voices you download in Settings with web apps.");
   const rate = String(Number(store.get("rate", 1)) || 1);
   $$("[data-rate]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rate === rate)));
 }
 if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", fillVoices) : (speech.onvoiceschanged = fillVoices);
+// how the natural voice is doing, under the voice list
+function drawNatural() {
+  const n = $("#naturalNote"); if (!n || typeof KWNatural === "undefined") return;
+  const st = KWNatural.state, pace = KWNatural.pace;
+  n.textContent = st === "loading" ? `Downloading the natural voice… ${Math.round(KWNatural.progress * 100)}%. Keep the app open until it's done.`
+    : st === "warming" ? "Getting the natural voice ready…"
+    : st === "ready" ? "The natural voice is on this phone and works offline." + (pace > 1.1 ? " This phone makes it a little slower than it speaks, so there may be short pauses between sentences." : "")
+    : st === "error" ? KWNatural.error
+    : KWNatural.downloaded ? "The natural voice is on this phone." : "";
+}
+if (typeof KWNatural !== "undefined") KWNatural.on(drawNatural);
+let sampleWanted = false;
+function playNaturalSample() {
+  const k = KWNatural.make("This is how your quotes will sound.", naturalVoice(), Number(store.get("rate", 1)) || 1);
+  k.then(c => { if (!speaking) playClip(c.url).then(() => { URL.revokeObjectURL(c.url); if (!speaking) stopKeepAwake(); }); }, () => {});
+}
+if (typeof KWNatural !== "undefined") KWNatural.on(() => {
+  if (sampleWanted && KWNatural.state === "ready") { sampleWanted = false; if ($("#sheetSettings").open && chosenNatural()) playNaturalSample(); }
+});
 $("#f-voice").onchange = e => {
   store.set("voice", e.target.value);
+  stopSpeaking(); if (speech) speech.cancel();
+  if (chosenNatural()) {
+    player().play().then(() => player().pause(), () => {});   // lets the sample play later, after the tap
+    KWNatural.start(); drawNatural();
+    if (KWNatural.state === "ready") playNaturalSample(); else sampleWanted = true;
+    return;
+  }
   // a short sample so you can hear the voice
   const v = pickVoice(); if (!speech || !v) return;
-  stopSpeaking(); speech.cancel();
   const u = new SpeechSynthesisUtterance("This is how quotes will sound."); u.voice = v; u.lang = v.lang; u.rate = Number(store.get("rate", 1)) || 1;
   speech.speak(u);
 };
 $$("[data-rate]").forEach(b => b.onclick = () => { store.set("rate", Number(b.dataset.rate)); fillVoices(); });
+setTimeout(() => { if (chosenNatural() && KWNatural.downloaded) KWNatural.start(); }, 4000);
 $("#btnFav").onclick = () => { const q = curQuote(); if (q && !isFav(q)) burst(); toggleFav(q); };
 $("#btnShare").onclick = async () => {
   const c = cards[current]; if (!c || !c.qid) return;
