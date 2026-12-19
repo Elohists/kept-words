@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.5.2";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -704,12 +704,18 @@ function spokenParts(q) {
   }
   return out.filter(t => /[\p{L}\p{N}]/u.test(t));
 }
+// a downloaded voice can show its quality only in its ID ("com.apple.voice.premium.en-US.Ava"), not its name
+const voiceQuality = v => /premium/i.test(v.name + " " + v.voiceURI) ? "Premium" : /enhanced/i.test(v.name + " " + v.voiceURI) ? "Enhanced" : "";
+const NOVELTY = /\b(novelty|eloquence|bells|bad news|bahh|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|ralph|kathy|grandma|grandpa|rocko|shelley|flo|eddy|reed|sandy)\b/i;
 function englishVoices() {
   if (!speech) return [];
-  const rank = v => (/premium/i.test(v.name) ? 0 : /enhanced/i.test(v.name) ? 1 : /^(Ava|Samantha|Zoe|Evan|Nathan|Allison|Susan|Tom|Karen|Daniel|Moira|Serena)\b/.test(v.name) ? 2 : 3)
-    + (/en[-_]US/i.test(v.lang) ? 0 : .5);
-  return speech.getVoices().filter(v => /^en\b|^en[-_]/i.test(v.lang) && !/novelty|eloquence|bells|bad news|bahh|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|ralph|kathy|grandma|grandpa|rocko|shelley|flo|eddy|reed|sandy/i.test(v.name))
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const rank = v => ({ Premium: 0, Enhanced: 1 })[voiceQuality(v)] ?? (/^(Ava|Samantha|Zoe|Evan|Nathan|Allison|Susan|Tom|Karen|Daniel|Moira|Serena)\b/.test(v.name) ? 2 : 3);
+  return speech.getVoices().filter(v => /^en\b|^en[-_]/i.test(v.lang) && !NOVELTY.test(v.name + " " + v.voiceURI))
+    .sort((a, b) => rank(a) - rank(b) || (/en[-_]US/i.test(b.lang) - /en[-_]US/i.test(a.lang)) || a.name.localeCompare(b.name));
+}
+function voiceLabel(v) {
+  const q = voiceQuality(v), base = v.name.replace(/\s*\([^)]*\)/g, "").trim() || v.name;
+  return base + (q ? ` (${q})` : "") + (/en[-_]US/i.test(v.lang) ? "" : ` · ${v.lang.replace("_", "-")}`);
 }
 function pickVoice() {
   const vs = englishVoices(), want = store.get("voice", "");
@@ -787,8 +793,13 @@ function fillVoices() {
   const vs = englishVoices(), cur = pickVoice();
   sel.textContent = "";
   if (!vs.length) { sel.add(new Option(speech ? "Phone's default voice" : "Not available on this phone", "")); sel.disabled = !speech; }
-  else { sel.disabled = false; for (const v of vs) sel.add(new Option(v.name.replace(/\s*\((English|[^)]*United States)\)/i, "") + (/en[-_]US/i.test(v.lang) ? "" : ` (${v.lang.replace("_", "-")})`), v.voiceURI)); }
+  else { sel.disabled = false; for (const v of vs) sel.add(new Option(voiceLabel(v), v.voiceURI)); }
   if (cur) sel.value = cur.voiceURI;
+  // what this phone shares with the app, to tell whether a downloaded voice made it through
+  const good = vs.filter(v => voiceQuality(v)).map(voiceLabel);
+  $("#voiceFound").textContent = !speech ? "" : `This iPhone shares ${vs.length} English voice${vs.length === 1 ? "" : "s"} with the app` +
+    (good.length ? `, including ${good.join(", ")}.` : ", none of them Enhanced or Premium.") +
+    " Just downloaded one? Close the app fully (swipe it away) and open it again: iPhones tell apps about new voices when they start.";
   const rate = String(Number(store.get("rate", 1)) || 1);
   $$("[data-rate]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rate === rate)));
 }
