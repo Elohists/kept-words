@@ -400,3 +400,14 @@ body.bare .card.excerpt .s { top: calc(env(safe-area-inset-top, 0px) + 18px); bo
 #btnSpeak[aria-pressed="true"], #btnAuto[aria-pressed="true"] { color: var(--gold); }
 @media (max-width: 400px) { .dock .acts .ibtn { width: 44px; } .dock .spacer { width: 44px; } }
 .voicesel { width: 100%; margin-bottom: 10px; }
+/* sleep timer chip, above the buttons while keep-going reading is on */
+.sleep-chip {
+  position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, -10px);
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px 0 12px; border-radius: 99px;
+  border: 1px solid var(--glass-line); background: var(--glass); color: var(--paper-dim);
+  -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%);
+  font: 600 13px/1 var(--f-sans); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+}
+.sleep-chip svg { width: 16px; height: 16px; }
+.sleep-chip[aria-pressed="true"] { color: var(--gold); }
+.sleep-chip[hidden] { display: none; }

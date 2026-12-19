@@ -42,6 +42,10 @@
 </header>
 
 <div class="dock" id="dock">
+  <button class="sleep-chip" id="sleepChip" hidden aria-label="Sleep timer">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+    <span id="sleepLabel">Timer off</span>
+  </button>
   <div class="spacer" aria-hidden="true"></div>
   <div class="pill acts">
     <button class="ibtn" id="btnFav" aria-label="Favorite" aria-pressed="false">
@@ -236,7 +240,7 @@
         <button data-rate="1" aria-pressed="true">Normal</button>
         <button data-rate="1.15" aria-pressed="false">Faster</button>
       </div>
-      <p class="note" id="voiceNote">The speaker button reads what's on screen. The button next to it keeps going: it reads, moves to the next one and reads that, until you stop it. For more natural voices, download one in your iPhone's Settings → Accessibility → Read &amp; Speak → Voices → English (on older iPhones it's Spoken Content instead of Read &amp; Speak; or search Settings for “Voices”). Choose an Enhanced or Premium voice, then pick it here.</p>
+      <p class="note" id="voiceNote">The speaker button reads what's on screen. The button next to it keeps going: it reads, moves to the next one and reads that, until you stop it. While it keeps going, the moon above the buttons sets a timer (15, 30, 45 minutes or an hour); when time's up it finishes the one it's reading and stops. For more natural voices, download one in your iPhone's Settings → Accessibility → Read &amp; Speak → Voices → English (on older iPhones it's Spoken Content instead of Read &amp; Speak; or search Settings for “Voices”). Choose an Enhanced or Premium voice, then pick it here.</p>
       <p class="note" id="voiceFound"></p>
     </div>
     <div class="field" id="hiddenField" hidden><span>Hidden quotes</span>

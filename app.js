@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.5.3";
+const APP_VERSION = "1.5.4";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -762,6 +762,28 @@ function stopKeepAwake() {
   try { if (keepAwake) keepAwake.pause(); } catch {}
   if ("mediaSession" in navigator) try { navigator.mediaSession.playbackState = "none"; navigator.mediaSession.metadata = null; } catch {}
 }
+/* sleep timer for keep-going reading: the chip above the buttons cycles Off → 15 → 30 → 45 → 60 minutes.
+   The choice is remembered and starts counting each time keep-going starts. Checked at the end of each
+   reading (not with a timer, which iPhones slow down in the background). */
+const SLEEP_STEPS = [0, 15, 30, 45, 60];
+let sleepAt = 0, sleepTick = 0, sleepRunning = false;
+function startSleep() { const m = Number(store.get("sleep", 0)) || 0; sleepAt = m ? Date.now() + m * 60e3 : 0; }
+function drawSleep() {
+  const chip = $("#sleepChip"), on = !!(speaking && speaking.auto);
+  chip.hidden = !on;
+  clearInterval(sleepTick);
+  if (!on) return;
+  const left = sleepAt - Date.now();
+  $("#sleepLabel").textContent = !sleepAt ? "Timer off" : left <= 0 ? "Stopping after this one"
+    : left < 60e3 ? "Less than a minute" : `${Math.ceil(left / 60e3)} min left`;
+  chip.setAttribute("aria-pressed", String(!!sleepAt));
+  sleepTick = setInterval(drawSleep, 15e3);
+}
+$("#sleepChip").onclick = () => {
+  const m = Number(store.get("sleep", 0)) || 0;
+  const next = SLEEP_STEPS[(SLEEP_STEPS.indexOf(m) + 1) % SLEEP_STEPS.length] || 0;
+  store.set("sleep", next); startSleep(); drawSleep();
+};
 function stopSpeaking() {
   if (!speaking) return;
   clearTimeout(speaking.next); clearTimeout(handMove);
@@ -773,10 +795,14 @@ function updateSpeak() {
   const b = $("#btnSpeak"); const on = !!speaking;
   if (!on) stopKeepAwake();
   const a = $("#btnAuto"), auto = on && speaking.auto;
+  // the timer runs from when keep-going starts until it stops (each new card is a new reading, so it's tracked here)
+  if (!auto) { sleepAt = 0; sleepRunning = false; }
+  else if (!sleepRunning) { startSleep(); sleepRunning = true; }
+  drawSleep();
   a.setAttribute("aria-pressed", String(auto));
   a.setAttribute("aria-label", auto ? "Stop reading" : "Read aloud and keep going");
   if ("mediaSession" in navigator) try { navigator.mediaSession.setActionHandler("nexttrack", auto ? () => { clearTimeout(speaking.next); autoNext(); } : null); } catch {}
-  b.setAttribute("aria-pressed", String(on));
+  b.setAttribute("aria-pressed", String(on && !speaking.auto));   // while keeping going, only that button shows stop (either one stops it)
   b.setAttribute("aria-label", on ? "Stop reading" : "Read aloud");
 }
 // auto: when this one is done, move to the next card and read that, until stopped
@@ -791,6 +817,8 @@ function speak(q, auto) {
   startKeepAwake(q);   // started by the tap itself, so the iPhone allows it
   const done = () => {
     if (speaking !== me || me.id !== id) return;
+    // the sleep timer: once time's up, the one being read is finished and reading stops
+    if (me.auto && sleepAt && Date.now() >= sleepAt) { stopSpeaking(); toast("Timer ended. Reading stopped.", 2600); return; }
     if (me.auto) me.next = setTimeout(() => { if (speaking === me && me.id === id) autoNext(); }, 900);
     else { speaking = null; updateSpeak(); }
   };
