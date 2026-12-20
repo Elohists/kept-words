@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.8.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -772,15 +772,11 @@ function stopClip() { if (clipEnd) { const r = clipEnd; clipEnd = null; r("stopp
    there). Chosen in Settings as "google:<voice name>". The speech comes back as MP3 and plays through the same
    <audio> as the silent loop. When it fails (offline, no key, an old script), the iPhone voice reads instead until
    the next tap of a reading button, and the reason shows in Settings. */
-const GOOGLE_VOICES = [
-  ["en-US-Chirp3-HD-Aoede", "Aoede", "American woman"], ["en-US-Chirp3-HD-Kore", "Kore", "American woman"],
-  ["en-US-Chirp3-HD-Leda", "Leda", "American woman"], ["en-US-Chirp3-HD-Zephyr", "Zephyr", "American woman"],
-  ["en-US-Chirp3-HD-Charon", "Charon", "American man"], ["en-US-Chirp3-HD-Orus", "Orus", "American man"],
-  ["en-US-Chirp3-HD-Fenrir", "Fenrir", "American man"], ["en-US-Chirp3-HD-Puck", "Puck", "American man"],
-  ["en-GB-Chirp3-HD-Kore", "Kore", "British woman"], ["en-GB-Chirp3-HD-Charon", "Charon", "British man"],
-];
-// the built-in voice (1.6.0–1.6.5) is gone: its choice becomes Google's first voice
-if (/^kokoro:/.test(store.get("voice", ""))) store.set("voice", "google:" + GOOGLE_VOICES[0][0]);
+// One Google voice only (the owner's choice, 1.8.1): speech is saved per voice and speed, so switching would
+// fetch everything again. The speed buttons are gone for the same reason; the stored kw.rate stays as it was.
+const GOOGLE_VOICES = [["en-GB-Chirp3-HD-Charon", "Charon", "British man"]];
+// any other Google voice, or the built-in voice (1.6.x), becomes that one
+{ const v = String(store.get("voice", "")); if (/^kokoro:/.test(v) || (/^google:/.test(v) && !GOOGLE_VOICES.some(g => "google:" + g[0] === v))) store.set("voice", "google:" + GOOGLE_VOICES[0][0]); }
 const chosenCloud = () => /^google:/.test(store.get("voice", ""));
 const cloudVoice = () => String(store.get("voice", "")).slice(7) || GOOGLE_VOICES[0][0];
 let cloudBroken = "", cloudProblem = "", speechReady = false;
@@ -1065,7 +1061,7 @@ function fillVoices() {
   const sel = $("#f-voice"); if (!sel) return;
   const vs = englishVoices(), cur = pickVoice();
   sel.textContent = ""; sel.disabled = false;
-  const g = document.createElement("optgroup"); g.label = "Google voices (need internet)";
+  const g = document.createElement("optgroup"); g.label = "Google voice (needs internet)";
   for (const [v, name, who] of GOOGLE_VOICES) g.appendChild(new Option(`${name} · ${who}`, "google:" + v));
   sel.appendChild(g);
   const g2 = document.createElement("optgroup"); g2.label = "iPhone voices";
@@ -1086,10 +1082,10 @@ function drawCloud() {
   $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB`,
     `Sent to Google this month: ${Math.round(monthChars() / 1e3)}k of 1,000k free characters`, ...cloudLog].join("\n");
   drawSaveAll(); countSaved();
-  n.textContent = !chosenCloud() ? "Google's voices sound the most natural. They need the internet."
-    : !S.src ? "Connect your Google Doc first: Google's voices come through your Apps Script."
+  n.textContent = !chosenCloud() ? "Google's voice sounds the most natural. It needs the internet."
+    : !S.src ? "Connect your Google Doc first: Google's voice comes through your Apps Script."
     : cloudProblem ? `Google's voice had a problem: ${cloudProblem}.`
-    : "Google's voices need the internet. Offline, the iPhone voice reads.";
+    : "Google's voice needs the internet. Offline, the iPhone voice reads.";
 }
 /* ---- Save all: every quote, then every excerpt, saved for offline in the chosen voice and speed ----
    Only the pieces not saved yet are asked for, so it picks up where it stopped. It stops for the month at
