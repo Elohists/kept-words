@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.7.1";
+const APP_VERSION = "1.7.2";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -804,9 +804,9 @@ function cloudFailed(why, me, q) {
   if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
 }
 // asks the script for speech for a few pieces at once (Google makes them side by side); resolves to blob URLs, in order
-// speech already heard is kept on the phone (up to 60 MB, the least recently played goes first), so hearing a card
+// speech already heard is kept on the phone (up to 500 MB, ~35 hours; the least recently played goes first), so hearing a card
 // again is instant, works offline and isn't asked of Google again. Kept by piece: voice + speed + text.
-const VOICE_CACHE = "kw-voice", VOICE_CACHE_MAX = 60e6;
+const VOICE_CACHE = "kw-voice", VOICE_CACHE_MAX = 500e6;
 async function voiceKey(voice, rate, text) {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(voice + "|" + rate + "|" + text)));
   return new URL("voice-cache/" + [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("") + ".mp3", location.href).href;
@@ -844,6 +844,8 @@ async function cloudSpeech(texts, voice, rate) {
       blobs[i] = new Blob([a], { type: "audio/mpeg" }); sizes[i] = a.length;
       if (cache) cache.put(keys[i], new Response(blobs[i], { headers: { "Content-Type": "audio/mpeg" } })).catch(() => {});
     });
+    // ask the phone to keep saved speech even when it runs low on space
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch {}
   } else cloudNote(`${texts.length} piece${texts.length === 1 ? "" : "s"} saved on this phone`);
   if (cache) voiceUsed(keys, sizes);
   cloudProblem = "";
@@ -1070,7 +1072,7 @@ function drawCloud() {
   const n = $("#naturalNote"); if (!n) return;
   const saved = voiceSaved();
   $("#voiceLog").hidden = !chosenCloud() || (!cloudLog.length && !saved);
-  $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB of 60`, ...cloudLog].join("\n");
+  $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB of 500`, ...cloudLog].join("\n");
   n.textContent = !chosenCloud() ? "Google's voices sound the most natural. They need the internet."
     : !S.src ? "Connect your Google Doc first: Google's voices come through your Apps Script."
     : cloudProblem ? `Google's voice had a problem: ${cloudProblem}.`
