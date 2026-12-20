@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.9.1";
+const APP_VERSION = "1.9.2";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -734,20 +734,44 @@ function pickVoice() {
 /* Reading on after you leave the app: iPhones suspend a web app in the background unless it's playing
    sound, so while reading, a silent sound plays on a loop. That also puts Words of Life on the lock screen
    and in Control Center, where pausing stops the reading. */
-let keepAwake = null, silentURL = "";
-function silentLoop() {
+let keepAwake = null, boosted = null, silentURL = "";
+function silentWav() {
+  if (silentURL) return silentURL;
   // one second of silence as a WAV file (8 kHz, 16-bit, mono)
   const n = 8000, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
   const w = (o, s) => [...s].forEach((ch, i) => d.setUint8(o + i, ch.charCodeAt(0)));
   w(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
   d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 16000, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
   w(36, "data"); d.setUint32(40, n * 2, true);
-  silentURL = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-  const a = new Audio(silentURL);
-  a.loop = true; a.setAttribute("playsinline", "");
-  return a;
+  return (silentURL = URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
 }
-const player = () => (keepAwake = keepAwake || silentLoop());
+function newPlayer() { const a = new Audio(silentWav()); a.loop = true; a.setAttribute("playsinline", ""); return a; }
+/* The booster (Over my music only, 1.9.2): the voice goes through Web Audio, a compressor that brings up the
+   quieter parts of speech (Web Audio adds its own make-up gain), a little more gain, and a limiter so it never
+   crackles, so it stands out over Spotify or Apple Music. Only there, because Web Audio can go quiet when the
+   app is in the background, and with Over my music on, reading stops in the background anyway. It's a separate
+   <audio>: once an element is routed through Web Audio it can't go back, and the normal player must stay plain. */
+let boostCtx = null;
+const BOOST_GAIN = 1.6;
+function boostPlayer() {
+  if (boosted) return boosted;
+  const a = newPlayer();
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -30; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.003; comp.release.value = 0.25;
+    const gain = ctx.createGain(); gain.gain.value = BOOST_GAIN;
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.1;
+    comp.connect(gain); gain.connect(lim); lim.connect(ctx.destination);
+    ctx.createMediaElementSource(a).connect(comp);   // last, so if Web Audio fails the element still plays as usual
+    boostCtx = ctx;
+  } catch (e) { console.warn("booster", e); }
+  return (boosted = a);
+}
+// Web Audio starts suspended until a tap; iOS can also suspend it (a call, Siri): wake it before playing
+function wakeBooster() { if (boostCtx && boostCtx.state !== "running") try { boostCtx.resume().catch(() => {}); } catch {} }
+const player = () => mixing() ? (boostPlayer(), wakeBooster(), boosted) : (keepAwake = keepAwake || newPlayer());
 // silence between clips keeps the app awake in the background while the next one is being made
 function playSilence() {
   const a = player(); a.onended = null;
@@ -941,7 +965,7 @@ function drawMix() {
   if (!canMix) return;
   const on = mixing();
   $("#mixToggle").textContent = on ? "Turn off" : "Turn on";
-  $("#mixNote").textContent = on ? "Music keeps playing. Stops if you leave the app, lock or go silent." : "Reading pauses other music.";
+  $("#mixNote").textContent = on ? "Music keeps playing; the voice is boosted. Stops if you leave the app, lock or go silent." : "Reading pauses other music.";
 }
 $("#mixToggle").onclick = () => {
   if (speaking) stopSpeaking();   // the new setting takes effect from the next reading
@@ -962,7 +986,7 @@ function startKeepAwake(q) {
   } catch {}
 }
 function stopKeepAwake() {
-  try { if (keepAwake) keepAwake.pause(); } catch {}
+  try { if (keepAwake) keepAwake.pause(); if (boosted) boosted.pause(); } catch {}
   if ("mediaSession" in navigator) try { navigator.mediaSession.playbackState = "none"; navigator.mediaSession.metadata = null; } catch {}
 }
 /* sleep timer for keep-going reading: the chip above the buttons cycles Off → 15 → 30 → 45 → 60 minutes.
