@@ -58,5 +58,6 @@ The iPhone doesn't let web apps use the voices you download in its Settings, so 
 7. Paste the latest `apps-script/Code.gs` (put your `SERMONS_DOC_ID` and `EXCERPT_DOC_IDS` back in), **Save**, choose **testVoice** and press **Run**. Approve access when asked (it now connects to an external service: Google's voices). The log should say "voice works".
 8. **Deploy → Manage deployments → ✏️ → Version: New version → Deploy.**
 9. In the app: **Settings → Reading aloud → Voice**, pick one of the Google voices. A short sample plays.
+10. Optional: **Settings → Reading aloud → Offline speech → Save all** saves every quote, then every excerpt, so they play offline (~750 MB). It stops each month at 900,000 characters to stay inside Google's free million; tap it again the next month to carry on. Keep the app open while it saves.
 
 The docs need their headings: **Heading 1** for each book ("5. Come to the Spirit and the Bride"), **Heading 2** for each chapter ("Chapter 1. God Helps") and **Heading 3** for each subsection.

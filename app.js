@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.7.3";
+const APP_VERSION = "1.8.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -804,9 +804,9 @@ function cloudFailed(why, me, q) {
   if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
 }
 // asks the script for speech for a few pieces at once (Google makes them side by side); resolves to blob URLs, in order
-// speech already heard is kept on the phone (up to 500 MB, ~35 hours; the least recently played goes first), so hearing a card
+// speech already heard is kept on the phone (up to 1.2 GB, ~85 hours; the least recently played goes first), so hearing a card
 // again is instant, works offline and isn't asked of Google again. Kept by piece: voice + speed + text.
-const VOICE_CACHE = "kw-voice", VOICE_CACHE_MAX = 500e6;
+const VOICE_CACHE = "kw-voice", VOICE_CACHE_MAX = 1.2e9;   // ~85 h: room for every quote and excerpt (~750 MB)
 async function voiceKey(voice, rate, text) {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(voice + "|" + rate + "|" + text)));
   return new URL("voice-cache/" + [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("") + ".mp3", location.href).href;
@@ -826,6 +826,12 @@ function voiceUsed(keys, sizes) {
   store.set("voiceIdx", idx);
   if (gone.length) caches.open(VOICE_CACHE).then(c => gone.forEach(k => c.delete(k))).catch(() => {});
 }
+// Characters sent to Google this month (Google bills by the month, Pacific time). Saving everything stops
+// at SAVE_MONTH so it stays inside the free 1 million, with room left for everyday reading.
+const SAVE_MONTH = 900e3;
+const monthNow = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
+function monthChars() { const m = store.get("ttsMonth", null); return m && m.m === monthNow() ? m.n : 0; }
+function countChars(n) { store.set("ttsMonth", { m: monthNow(), n: monthChars() + n }); }
 async function cloudSpeech(texts, voice, rate) {
   let cache = null, keys = null;
   try { cache = await caches.open(VOICE_CACHE); keys = await Promise.all(texts.map(t => voiceKey(voice, rate, t))); } catch { cache = null; }
@@ -837,6 +843,7 @@ async function cloudSpeech(texts, voice, rate) {
     const t0 = performance.now(), ask = missing.map(i => texts[i]);
     const j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate }) });
     if (!Array.isArray(j.audio) || j.audio.length !== ask.length) throw new Error("no sound came back");
+    countChars(ask.reduce((a, t) => a + t.length, 0));
     cloudNote(`${ask.length} piece${ask.length === 1 ? "" : "s"}, ${ask.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     missing.forEach((i, n) => {
       const bin = atob(j.audio[n]), a = new Uint8Array(bin.length);
@@ -853,17 +860,21 @@ async function cloudSpeech(texts, voice, rate) {
 }
 const cloudTracks = new Map();   // the speech of a card being read (and, when keeping going, the next one): key -> {k, clips}
 const trackKey = id => id + "|" + cloudVoice() + "|" + (Number(store.get("rate", 1)) || 1);
-function trackFor(q) {
-  const k = trackKey(q.id); let t = cloudTracks.get(k);
-  if (t) return t;
-  const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1;
-  // longer pieces than the iPhone voice gets: Google reads a paragraph with better flow
+// the pieces Google is asked for: longer than the iPhone voice gets (a paragraph reads with better flow), and the
+// first one cut at a comma when it's long, so the voice starts sooner. Saving everything uses the same pieces.
+function cloudPieces(q) {
   const parts = spokenParts(q, 450);
-  // the first piece is cut at a comma when it's long, so the voice starts sooner
   if (parts[0] && parts[0].length > 90) {
     const m = parts[0].slice(25, 110).search(/[,;—–]\s/);
     if (m >= 0) { const at = 25 + m + 1; parts.splice(0, 1, parts[0].slice(0, at).trim(), parts[0].slice(at).trim()); }
   }
+  return parts;
+}
+function trackFor(q) {
+  const k = trackKey(q.id); let t = cloudTracks.get(k);
+  if (t) return t;
+  const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1;
+  const parts = cloudPieces(q);
   // asked for in batches: the first two pieces on their own (so speech starts soon), then five at a time,
   // two requests in flight at most (so stopping early doesn't ask Google for a whole long excerpt)
   const batches = [];
@@ -1072,12 +1083,120 @@ function drawCloud() {
   const n = $("#naturalNote"); if (!n) return;
   const saved = voiceSaved();
   $("#voiceLog").hidden = !chosenCloud() || (!cloudLog.length && !saved);
-  $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB of 500`, ...cloudLog].join("\n");
+  $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB`,
+    `Sent to Google this month: ${Math.round(monthChars() / 1e3)}k of 1,000k free characters`, ...cloudLog].join("\n");
+  drawSaveAll(); countSaved();
   n.textContent = !chosenCloud() ? "Google's voices sound the most natural. They need the internet."
     : !S.src ? "Connect your Google Doc first: Google's voices come through your Apps Script."
     : cloudProblem ? `Google's voice had a problem: ${cloudProblem}.`
     : "Google's voices need the internet. Offline, the iPhone voice reads.";
 }
+/* ---- Save all: every quote, then every excerpt, saved for offline in the chosen voice and speed ----
+   Only the pieces not saved yet are asked for, so it picks up where it stopped. It stops for the month at
+   SAVE_MONTH characters (free), and pauses while the app is in the background (iOS suspends it). */
+const SA = { on: false, paused: false, stage: "", done: { q: 0, x: 0 }, total: { q: 0, x: 0 }, msg: "", lock: null, counted: "" };
+const saveLists = () => ({
+  q: [...S.quotes.values()].filter(q => !S.hidden.has(q.id)).sort((a, b) => a.i - b.i),
+  x: [...S.excerpts.values()].filter(q => !S.hidden.has(q.id)).sort((a, b) => a.i - b.i),
+});
+// which pieces of a card aren't saved yet (by the saved-speech index; no audio is read)
+async function unsavedPieces(q, voice, rate, idx) {
+  const parts = cloudPieces(q), out = [];
+  for (const t of parts) if (!idx[await voiceKey(voice, rate, t)]) out.push(t);
+  return out;
+}
+// how much is saved already, for the note (worked out when Settings opens)
+async function countSaved() {
+  if (!chosenCloud() || SA.on) return;
+  const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1, sig = voice + "|" + rate + "|" + S.quotes.size + "|" + S.excerpts.size;
+  if (SA.counted === sig) return;
+  SA.counted = sig;
+  const L = saveLists(), idx = voiceIndex();
+  for (const m of ["q", "x"]) {
+    let d = 0;
+    for (const q of L[m]) if (!(await unsavedPieces(q, voice, rate, idx)).length) d++;
+    SA.done[m] = d; SA.total[m] = L[m].length;
+  }
+  drawSaveAll();
+}
+function drawSaveAll() {
+  const row = $("#saveAllRow"); if (!row) return;
+  row.hidden = !chosenCloud() || !S.src;
+  const n = num => num.toLocaleString("en-US");
+  const parts = [];
+  if (SA.total.q) parts.push(`Quotes ${n(SA.done.q)} of ${n(SA.total.q)}`);
+  if (SA.total.x || S.excerpts.size) parts.push(`Excerpts ${n(SA.done.x)} of ${n(SA.total.x || S.excerpts.size)}`);
+  $("#saveAllNote").textContent = SA.msg || (parts.length ? parts.join(" · ") : "Every quote and excerpt, for offline");
+  const b = $("#saveAll");
+  b.textContent = SA.on ? "Stop" : (SA.total.q && SA.done.q === SA.total.q && SA.total.x && SA.done.x === SA.total.x) ? "Check" : "Save all";
+}
+async function saveAllRun() {
+  const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1;
+  SA.on = true; SA.msg = ""; SA.counted = "";
+  try { if (navigator.wakeLock) SA.lock = await navigator.wakeLock.request("screen"); } catch {}
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch {}
+  let stopWhy = "";
+  try {
+    for (const m of ["q", "x"]) {
+      if (m === "x" && !S.excerpts.size) { SA.msg = "Getting the excerpts…"; drawSaveAll(); await refreshExcerpts(false); SA.msg = ""; }
+      const list = saveLists()[m];
+      SA.total[m] = list.length; SA.done[m] = 0; drawSaveAll();
+      // two requests in flight, five pieces each; a card counts as done when all its pieces are in
+      let i = 0;
+      const worker = async () => {
+        while (SA.on && i < list.length) {
+          if (SA.paused) { await new Promise(r => setTimeout(r, 500)); continue; }
+          const q = list[i++];
+          const todo = await unsavedPieces(q, voice, rate, voiceIndex());
+          for (let p = 0; p < todo.length && SA.on; p += 5) {
+            const batch = todo.slice(p, p + 5), size = batch.reduce((a, t) => a + t.length, 0);
+            if (monthChars() + size > SAVE_MONTH) { SA.on = false; stopWhy = "month"; break; }
+            while (SA.paused && SA.on) await new Promise(r => setTimeout(r, 500));
+            let tries = 0;
+            for (;;) {
+              try { (await cloudSpeech(batch, voice, rate)).forEach(u => URL.revokeObjectURL(u)); break; }
+              catch (e) {
+                // a request cut off by the app going to the background is tried again when it's back
+                if (SA.paused || (++tries < 3 && e && (e.code === "network" || e.code === "timeout"))) { await new Promise(r => setTimeout(r, 1500)); continue; }
+                throw e;
+              }
+            }
+          }
+          if (SA.on) { SA.done[m]++; drawSaveAll(); }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      if (!SA.on) break;
+    }
+  } catch (e) { stopWhy = "error"; SA.msg = "Stopped: " + cloudMsg(e); cloudNote("save all stopped: " + cloudMsg(e)); }
+  const finished = SA.on;
+  SA.on = false; SA.paused = false;
+  try { if (SA.lock) SA.lock.release(); } catch {} SA.lock = null;
+  if (stopWhy === "month") {
+    const d = new Date(); const next = new Date(d.getFullYear(), d.getMonth() + 1, 1).toLocaleDateString("en-US", { month: "long", day: "numeric" });
+    SA.msg = `This month's free amount is used. Tap Save all again from ${next} to carry on.`;
+    store.set("saveAllWait", monthNow());
+  } else if (finished) { SA.msg = ""; store.set("saveAllWait", ""); toast("Every quote and excerpt is saved for offline listening."); }
+  drawSaveAll(); drawCloud();
+}
+$("#saveAll").onclick = () => {
+  if (SA.on) { SA.on = false; SA.msg = "Stopped. Tap Save all to carry on."; drawSaveAll(); return; }
+  if (!navigator.onLine) { toast("Saving speech needs the internet."); return; }
+  if (monthChars() >= SAVE_MONTH - 3000) { SA.msg = "This month's free amount is used. It carries on next month."; drawSaveAll(); return; }
+  saveAllRun();
+};
+// iOS suspends the app in the background: pause, and carry on when it's back
+document.addEventListener("visibilitychange", () => {
+  if (!SA.on) return;
+  SA.paused = document.visibilityState === "hidden";
+  if (!SA.paused) { try { if (navigator.wakeLock) navigator.wakeLock.request("screen").then(l => { SA.lock = l; }, () => {}); } catch {} }
+});
+// a new month after saving stopped for the month: a reminder, once
+setTimeout(() => {
+  const w = store.get("saveAllWait", "");
+  if (w && w !== monthNow() && chosenCloud()) { store.set("saveAllWait", ""); toast("A new month: Settings → Reading aloud → Save all carries on saving speech for offline.", 6000); }
+}, 4000);
+
 let sampleSeq = 0, sampleTimer = 0;
 function playCloudSample() {
   const my = ++sampleSeq;
@@ -1700,7 +1819,7 @@ $("#notifToggle").onclick = () => (store.get("notif", {}).on && Notification.per
 }));
 
 /* settings */
-function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoices(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); }
+function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoices(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); drawSaveAll(); countSaved(); }
 function renderSync() {
   if (!$("#sheetSettings").open) return;
   const note = $("#syncNote"), btn = $("#syncNow"), open = $("#openDoc");
