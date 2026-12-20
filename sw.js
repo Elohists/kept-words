@@ -1,6 +1,6 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.7.0";
+const VERSION = "kw-1.7.1";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
@@ -15,7 +15,7 @@ self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, BIBLE, "kw-data"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, RUNTIME, PHOTOS, BIBLE, "kw-data", "kw-voice"].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 async function trim(name, max) {

@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.7.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -804,18 +804,50 @@ function cloudFailed(why, me, q) {
   if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
 }
 // asks the script for speech for a few pieces at once (Google makes them side by side); resolves to blob URLs, in order
+// speech already heard is kept on the phone (up to 60 MB, the least recently played goes first), so hearing a card
+// again is instant, works offline and isn't asked of Google again. Kept by piece: voice + speed + text.
+const VOICE_CACHE = "kw-voice", VOICE_CACHE_MAX = 60e6;
+async function voiceKey(voice, rate, text) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(voice + "|" + rate + "|" + text)));
+  return new URL("voice-cache/" + [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("") + ".mp3", location.href).href;
+}
+const voiceIndex = () => store.get("voiceIdx", {});   // key -> [last played, bytes]
+const voiceSaved = () => Object.values(voiceIndex()).reduce((a, v) => a + v[1], 0);
+function voiceUsed(keys, sizes) {
+  const idx = voiceIndex(), now = Date.now();
+  keys.forEach((k, i) => { if (sizes[i] != null) idx[k] = [now, sizes[i]]; else if (idx[k]) idx[k][0] = now; });
+  // over the limit: the least recently played go first
+  let total = Object.values(idx).reduce((a, v) => a + v[1], 0);
+  const gone = [];
+  if (total > VOICE_CACHE_MAX) for (const [k, v] of Object.entries(idx).sort((a, b) => a[1][0] - b[1][0])) {
+    if (total <= VOICE_CACHE_MAX * .9) break;
+    total -= v[1]; delete idx[k]; gone.push(k);
+  }
+  store.set("voiceIdx", idx);
+  if (gone.length) caches.open(VOICE_CACHE).then(c => gone.forEach(k => c.delete(k))).catch(() => {});
+}
 async function cloudSpeech(texts, voice, rate) {
-  if (!S.src) throw new Error("connect your Google Doc first");
-  const t0 = performance.now();
-  const j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts, voice, rate }) });
-  if (!Array.isArray(j.audio) || j.audio.length !== texts.length) throw new Error("no sound came back");
-  cloudNote(`${texts.length} piece${texts.length === 1 ? "" : "s"}, ${texts.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  let cache = null, keys = null;
+  try { cache = await caches.open(VOICE_CACHE); keys = await Promise.all(texts.map(t => voiceKey(voice, rate, t))); } catch { cache = null; }
+  const blobs = new Array(texts.length), sizes = new Array(texts.length);
+  if (cache) await Promise.all(keys.map(async (k, i) => { try { const r = await cache.match(k); if (r) blobs[i] = await r.blob(); } catch {} }));
+  const missing = texts.map((t, i) => i).filter(i => !blobs[i]);
+  if (missing.length) {
+    if (!S.src) throw new Error("connect your Google Doc first");
+    const t0 = performance.now(), ask = missing.map(i => texts[i]);
+    const j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate }) });
+    if (!Array.isArray(j.audio) || j.audio.length !== ask.length) throw new Error("no sound came back");
+    cloudNote(`${ask.length} piece${ask.length === 1 ? "" : "s"}, ${ask.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    missing.forEach((i, n) => {
+      const bin = atob(j.audio[n]), a = new Uint8Array(bin.length);
+      for (let x = 0; x < bin.length; x++) a[x] = bin.charCodeAt(x);
+      blobs[i] = new Blob([a], { type: "audio/mpeg" }); sizes[i] = a.length;
+      if (cache) cache.put(keys[i], new Response(blobs[i], { headers: { "Content-Type": "audio/mpeg" } })).catch(() => {});
+    });
+  } else cloudNote(`${texts.length} piece${texts.length === 1 ? "" : "s"} saved on this phone`);
+  if (cache) voiceUsed(keys, sizes);
   cloudProblem = "";
-  return j.audio.map(b64 => {
-    const bin = atob(b64), a = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([a], { type: "audio/mpeg" }));
-  });
+  return blobs.map(b => URL.createObjectURL(b));
 }
 const cloudTracks = new Map();   // the speech of a card being read (and, when keeping going, the next one): key -> {k, clips}
 const trackKey = id => id + "|" + cloudVoice() + "|" + (Number(store.get("rate", 1)) || 1);
@@ -948,9 +980,9 @@ function updateSpeak() {
 // auto: when this one is done, move to the next card and read that, until stopped
 function speak(q, auto) {
   if (!q) return;
-  // Google's voice when it's chosen and there's internet; otherwise the iPhone's
+  // Google's voice when it's chosen; offline, speech heard before still plays from the phone, and anything new
+  // switches to the iPhone voice (cloudFailed)
   let cloud = chosenCloud() && !cloudBroken;
-  if (cloud && navigator.onLine === false) { cloud = false; toast("You're offline: reading with the iPhone voice.", 2600); }
   if (!cloud && !speech) return;
   if (speaking) clearTimeout(speaking.next);
   if (speech) speech.cancel();
@@ -1036,8 +1068,9 @@ if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", f
 // how Google's voice is doing, under the voice list
 function drawCloud() {
   const n = $("#naturalNote"); if (!n) return;
-  $("#voiceLog").hidden = !chosenCloud() || !cloudLog.length;
-  $("#voiceLogText").textContent = cloudLog.join("\n");
+  const saved = voiceSaved();
+  $("#voiceLog").hidden = !chosenCloud() || (!cloudLog.length && !saved);
+  $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB of 60`, ...cloudLog].join("\n");
   n.textContent = !chosenCloud() ? "Google's voices sound the most natural. They need the internet."
     : !S.src ? "Connect your Google Doc first: Google's voices come through your Apps Script."
     : cloudProblem ? `Google's voice had a problem: ${cloudProblem}.`
