@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.8.1";
+const APP_VERSION = "1.9.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -926,10 +926,33 @@ async function readCloud(me, id, q, onPart, done) {
   cloudTracks.delete(t.k);   // (the next card's speech, fetched in the meantime, stays for keep-going)
   done();
 }
+/* "Over my music" (kw.mix, Settings → Reading aloud): an experiment. Safari's audioSession "ambient" lets the
+   reading play over Apple Music or Spotify instead of pausing them. iOS treats ambient sound like a game's: it
+   follows the silent switch and stops when the phone locks or the app is left, so background reading needs it off.
+   With it on, the lock screen is left to the music app. */
+const canMix = "audioSession" in navigator;
+const mixing = () => canMix && !!store.get("mix", false);
+function setAudioSession() {
+  if (canMix) try { navigator.audioSession.type = mixing() ? "ambient" : "auto"; } catch {}
+}
+setAudioSession();
+function drawMix() {
+  $("#mixRow").hidden = !canMix;
+  if (!canMix) return;
+  const on = mixing();
+  $("#mixToggle").textContent = on ? "Turn off" : "Turn on";
+  $("#mixNote").textContent = on ? "Music keeps playing. Stops when locked or on silent." : "Reading pauses other music.";
+}
+$("#mixToggle").onclick = () => {
+  if (speaking) stopSpeaking();   // the new setting takes effect from the next reading
+  store.set("mix", !mixing()); setAudioSession(); drawMix();
+};
+drawMix();
 function startKeepAwake(q) {
   try {
+    setAudioSession();
     playSilence();
-    if ("mediaSession" in navigator) {
+    if ("mediaSession" in navigator && !mixing()) {
       const title = q.x || q.s ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
       navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
         artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
