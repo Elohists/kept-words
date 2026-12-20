@@ -67,13 +67,13 @@ function excerpts_(have) {
     names: docs.map(function (d) { return d.getName(); }), urls: docs.map(function (d) { return d.getUrl(); }) };
 }
 
-/** Run this once from the editor (select it and press Run) to approve reading the excerpts docs. */
 /** Run this once from the editor to approve reaching Google's voices and check the voice key: the log says "voice works" and the size of the sound. */
 function testVoice() {
   const r = speak_({ texts: ['This is how your quotes will sound.'], voice: 'en-US-Chirp3-HD-Aoede', rate: 1 });
   Logger.log(r.ok ? 'voice works: ' + r.audio[0].length + ' characters of sound' : r.error);
 }
 
+/** Run this once from the editor (select it and press Run) to approve reading the excerpts docs. */
 function testExcerpts() {
   const r = excerpts_('');
   Logger.log(r.ok ? r.names.join(' + ') + ': ' + r.text.split('\n').filter(function (l) { return l.indexOf('### ') === 0; }).length + ' subsections' : r.error);
