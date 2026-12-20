@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.7.2";
+const APP_VERSION = "1.7.3";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -1086,10 +1086,22 @@ function playCloudSample() {
     playClip(url).then(how => {
       URL.revokeObjectURL(url);
       if (my === sampleSeq && !speaking) stopKeepAwake();
-      if (how !== "ended" && how !== "stopped") toast(`The sample didn't play (${how}).`, 3600);
+      if (/NotAllowed/.test(how)) toast("Voice chosen. The iPhone held back the sample: tap the speaker on a card to hear it.", 4600);
+      else if (how !== "ended" && how !== "stopped") toast(`The sample didn't play (${how}).`, 3600);
     });
   }, e => { if (my === sampleSeq) { cloudProblem = cloudMsg(e); cloudNote("problem: " + cloudProblem); toast(`The sample didn't work: ${cloudProblem}.`, 4600); } });
 }
+// The voice list's change isn't a tap as far as iOS is concerned, so a sample played from it is refused
+// (NotAllowedError). Tapping the list is: starting the player there lets it play the sample later.
+let blessed = false;
+const blessPlayer = () => {
+  if (blessed) return;
+  const a = player(); if (!a.paused) { blessed = true; return; }
+  a.loop = true; a.src = silentURL;
+  const p = a.play();
+  if (p && p.then) p.then(() => { blessed = true; if (!speaking && !sampleTimer) a.pause(); }, () => {});
+};
+for (const ev of ["touchend", "click"]) $("#f-voice").addEventListener(ev, blessPlayer);
 $("#f-voice").onchange = e => {
   store.set("voice", e.target.value);
   stopSpeaking(); if (speech) speech.cancel();
@@ -1098,7 +1110,7 @@ $("#f-voice").onchange = e => {
     cloudBroken = ""; cloudProblem = ""; drawCloud();
     playSilence();   // lets the sample play when it arrives
     // iPhones report every voice the picker passes: the sample waits until it settles
-    sampleTimer = setTimeout(playCloudSample, 700);
+    sampleTimer = setTimeout(() => { sampleTimer = 0; playCloudSample(); }, 700);
     return;
   }
   drawCloud();
