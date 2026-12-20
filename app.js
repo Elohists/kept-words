@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.9.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -941,7 +941,7 @@ function drawMix() {
   if (!canMix) return;
   const on = mixing();
   $("#mixToggle").textContent = on ? "Turn off" : "Turn on";
-  $("#mixNote").textContent = on ? "Music keeps playing. Stops when locked or on silent." : "Reading pauses other music.";
+  $("#mixNote").textContent = on ? "Music keeps playing. Stops if you leave the app, lock or go silent." : "Reading pauses other music.";
 }
 $("#mixToggle").onclick = () => {
   if (speaking) stopSpeaking();   // the new setting takes effect from the next reading
