@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.9.2";
+const APP_VERSION = "1.9.3";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -745,7 +745,24 @@ function silentWav() {
   w(36, "data"); d.setUint32(40, n * 2, true);
   return (silentURL = URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
 }
-function newPlayer() { const a = new Audio(silentWav()); a.loop = true; a.setAttribute("playsinline", ""); return a; }
+let ourPause = false;
+function newPlayer() {
+  const a = new Audio(silentWav()); a.loop = true; a.setAttribute("playsinline", "");
+  // for Voice details: when the sound is paused by something other than the app (a call, Siri, another app)
+  a.addEventListener("pause", () => { if (!ourPause && speaking && !a.ended) cloudNote("the iPhone paused the sound" + (document.visibilityState === "hidden" ? " (in the background)" : "")); });
+  return a;
+}
+/* The lifeline (1.9.3): while reading (not over music), a second <audio> loops silence the whole time, from the
+   tap until reading stops, and is never switched. iOS keeps a web app running in the background only while
+   something is playing; the speech player stops for a moment at the end of every piece and card, and that gap
+   could let iOS suspend the app before the next piece started. */
+document.addEventListener("visibilitychange", () => { if (speaking) cloudNote(document.visibilityState === "hidden" ? "left the app while reading" : "back in the app"); });
+let lifeline = null;
+function startLifeline() {
+  if (mixing()) return;
+  lifeline = lifeline || newPlayer();
+  if (lifeline.paused) { lifeline.loop = true; const p = lifeline.play(); if (p && p.catch) p.catch(e => cloudNote("background sound refused (" + (e && e.name || e) + ")")); }
+}
 /* The booster (Over my music only, 1.9.2): the voice goes through Web Audio, a compressor that brings up the
    quieter parts of speech (Web Audio adds its own make-up gain), a little more gain, and a limiter so it never
    crackles, so it stands out over Spotify or Apple Music. Only there, because Web Audio can go quiet when the
@@ -805,7 +822,7 @@ const chosenCloud = () => /^google:/.test(store.get("voice", ""));
 const cloudVoice = () => String(store.get("voice", "")).slice(7) || GOOGLE_VOICES[0][0];
 let cloudBroken = "", cloudProblem = "", speechReady = false;
 const cloudLog = [];   // shown under "Voice details" in Settings
-function cloudNote(t) { cloudLog.push(`${new Date().toTimeString().slice(0, 8)} ${t}`); if (cloudLog.length > 14) cloudLog.shift(); drawCloud(); }
+function cloudNote(t) { cloudLog.push(`${new Date().toTimeString().slice(0, 8)} ${t}`); if (cloudLog.length > 30) cloudLog.shift(); drawCloud(); }
 function cloudMsg(e) {
   if (e instanceof Error) return e.message;
   if (e && e.code === "script") {
@@ -819,7 +836,17 @@ function cloudMsg(e) {
   return "couldn't reach your Apps Script";
 }
 function cloudFailed(why, me, q) {
-  cloudBroken = cloudProblem = why; cloudNote("problem: " + why);
+  cloudProblem = why; cloudNote("problem: " + why);
+  if (document.visibilityState === "hidden" && speaking === me) {
+    const n = (me.tries || 0) + 1;
+    if (n <= 3) {
+      cloudNote(`in the background: trying this card again in ${n * 5} s`);
+      playSilence();
+      me.next = setTimeout(() => { if (speaking === me) { cloudTracks.delete(trackKey(q.id)); speak(q, me.auto, n); } }, n * 5000);
+      return;
+    }
+  }
+  cloudBroken = why;
   toast(`Google's voice didn't work: ${why}. Reading with the iPhone voice instead.`, 4600);
   if (speaking === me) { if (speech) speak(q, me.auto); else stopSpeaking(); }
 }
@@ -861,7 +888,16 @@ async function cloudSpeech(texts, voice, rate) {
   if (missing.length) {
     if (!S.src) throw new Error("connect your Google Doc first");
     const t0 = performance.now(), ask = missing.map(i => texts[i]);
-    const j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate }) });
+    // a dropped connection (common when the phone switches network or is in the background) is tried again
+    let j;
+    for (let tries = 0; ; tries++) {
+      try { j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate }) }); break; }
+      catch (e) {
+        if (tries >= 2 || !e || !["network", "timeout", "offline"].includes(e.code)) throw e;
+        cloudNote(`request failed (${e.code}), trying again`);
+        await new Promise(r => setTimeout(r, 2000 * (tries + 1)));
+      }
+    }
     if (!Array.isArray(j.audio) || j.audio.length !== ask.length) throw new Error("no sound came back");
     countChars(ask.reduce((a, t) => a + t.length, 0));
     cloudNote(`${ask.length} piece${ask.length === 1 ? "" : "s"}, ${ask.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
@@ -937,7 +973,7 @@ async function readCloud(me, id, q, onPart, done) {
     if (!pr.ok) playSilence();
     const slow = !pr.ok && i === 0 ? setTimeout(() => { if (alive()) toast("Getting the voice…", 2000); }, 5000) : 0;
     let url;
-    try { url = await Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error("Google took too long")), 40e3))]); }
+    try { url = await Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error("Google took too long")), 100e3))]); }
     catch (e) { clearTimeout(slow); if (alive() && !(e instanceof Error && e.message === "dropped")) cloudFailed(cloudMsg(e), me, q); return; }
     clearTimeout(slow);
     if (!alive()) return;
@@ -957,7 +993,8 @@ async function readCloud(me, id, q, onPart, done) {
 const canMix = "audioSession" in navigator;
 const mixing = () => canMix && !!store.get("mix", false);
 function setAudioSession() {
-  if (canMix) try { navigator.audioSession.type = mixing() ? "ambient" : "auto"; } catch {}
+  // only when it changes: setting it again mid-reading can make iOS reset the sound
+  if (canMix) try { const t = mixing() ? "ambient" : "auto"; if (navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch {}
 }
 setAudioSession();
 function drawMix() {
@@ -975,7 +1012,7 @@ drawMix();
 function startKeepAwake(q) {
   try {
     setAudioSession();
-    playSilence();
+    playSilence(); startLifeline();
     if ("mediaSession" in navigator && !mixing()) {
       const title = q.x || q.s ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
       navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
@@ -986,7 +1023,9 @@ function startKeepAwake(q) {
   } catch {}
 }
 function stopKeepAwake() {
-  try { if (keepAwake) keepAwake.pause(); if (boosted) boosted.pause(); } catch {}
+  ourPause = true;
+  try { if (keepAwake) keepAwake.pause(); if (boosted) boosted.pause(); if (lifeline) lifeline.pause(); } catch {}
+  ourPause = false;
   if ("mediaSession" in navigator) try { navigator.mediaSession.playbackState = "none"; navigator.mediaSession.metadata = null; } catch {}
 }
 /* sleep timer for keep-going reading: the chip above the buttons cycles Off → 15 → 30 → 45 → 60 minutes.
@@ -1034,7 +1073,7 @@ function updateSpeak() {
   b.setAttribute("aria-label", on ? "Stop reading" : "Read aloud");
 }
 // auto: when this one is done, move to the next card and read that, until stopped
-function speak(q, auto) {
+function speak(q, auto, tries = 0) {
   if (!q) return;
   // Google's voice when it's chosen; offline, speech heard before still plays from the phone, and anything new
   // switches to the iPhone voice (cloudFailed)
@@ -1047,7 +1086,7 @@ function speak(q, auto) {
   if (cloud && speech && !speechReady) { speechReady = true; try { speech.speak(new SpeechSynthesisUtterance(" ")); } catch {} }
   const parts = spokenParts(q);
   const voice = pickVoice(), rate = Number(store.get("rate", 1)) || 1;
-  const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0 };
+  const id = q.id, me = { id, tab: view.m, auto: !!auto, parts: [], next: 0, tries };
   speaking = me; updateSpeak();
   startKeepAwake(q);   // started by the tap itself, so the iPhone allows it
   const done = () => {
