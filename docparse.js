@@ -1,5 +1,5 @@
 /* DOCPARSE:BEGIN */
-const DOC_CUTOFF = /^\s*longer quotes and father.?s handwritten notes/i;
+const DOC_CUTOFF = /^\s*longer quotes (?:and|&) father.?s handwritten notes/i;
 const OPENQ = /^["“”„«‘']/;
 const INVIS = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 function cleanText(t) {

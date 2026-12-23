@@ -16,7 +16,7 @@
 // Leave empty when this script is opened from the doc itself (Extensions → Apps Script).
 // Only a standalone script needs the doc's ID (the long part of its link between /d/ and /edit).
 const DOC_ID = '';
-const CUTOFF = /^\s*longer quotes and father.?s handwritten notes/i;
+const CUTOFF = /^\s*longer quotes (?:and|&) father.?s handwritten notes/i;
 // Paste your sermons doc's ID between the quotes. It stays in your Apps Script, never in the app's code.
 const SERMONS_DOC_ID = '';
 // Paste the IDs of your excerpts docs (the sermon books), each between quotes, separated by a comma.
