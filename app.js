@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.10.1";
+const APP_VERSION = "1.11.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -153,7 +153,7 @@ function errText(e) {
 function acceptDoc(j) {
   S.doc = { text: j.text || "", name: j.name || "", url: j.url || "", at: Date.now() };
   if (!store.set("doc", S.doc)) console.warn("Couldn't cache the doc on this device");
-  applyQuotes(parseDocText(S.doc.text));
+  applyQuotes(S.doc.text);
 }
 async function refresh(manual) {
   if (!S.src || S.loading) return;
@@ -200,10 +200,18 @@ async function flushPending() {
 window.addEventListener("online", () => { refresh(false); });
 
 /* ============ quotes ============ */
-function applyQuotes(parsed) {
+// the doc's quotes, then the ones under "Longer Quotes and Father's Handwritten Notes and Letters" that aren't among
+// them already. Those are quotes (long: true) shown on the excerpts' panel (x: true).
+function quoteMap(text) {
+  const m = new Map(); let i = 0;
+  for (const p of parseDocText(text)) m.set(p.k, { id: p.k, t: p.t, a: p.a, i: i++ });
+  for (const p of parseLongQuotes(text)) if (!m.has(p.k)) m.set(p.k, { id: p.k, long: true, x: true, t: p.t, a: p.a, quoted: p.quoted, book: p.source, chapter: p.letter, chapterN: "", lead: p.about, title: p.title, lines: p.lines, i: i++ });
+  return m;
+}
+function applyQuotes(text) {
   const wasEmpty = S.quotes.size === 0;
   const before = new Set(S.quotes.keys());
-  S.quotes = new Map(parsed.map((p, i) => [p.k, { id: p.k, t: p.t, a: p.a, i }]));
+  S.quotes = quoteMap(text);
   updateCount(); saveForNotifications();
   if (wasEmpty || S.quotes.size === 0) { resetTabs(["quotes"]); return; }
   if (openFirst && S.quotes.has(openFirst)) { openOn(openFirst); return; }
@@ -233,7 +241,7 @@ function saveForNotifications() {
   saveT = setTimeout(async () => {
     try {
       if (!("caches" in window) || !S.quotes.size) return;
-      const list = [...S.quotes.values()].filter(q => !S.hidden.has(q.id)).map(q => [q.id, q.t, q.a]);
+      const list = [...S.quotes.values()].filter(q => !q.long && !S.hidden.has(q.id)).map(q => [q.id, q.t, q.a]);
       const c = await caches.open("kw-data");
       await c.put("quotes.json", new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json" } }));
     } catch (e) { console.warn("save quotes", e); }
@@ -397,8 +405,8 @@ const excerptBook = q => q.book;
 const excerptChapter = q => (q.chapterN ? `Chapter ${q.chapterN} · ` : "") + q.chapter;
 function fillExcerpt(c, q) {
   fillPanel(c, q);
-  c.el.querySelector(".x-book").textContent = excerptBook(q);
-  c.el.querySelector(".x-chapter").textContent = excerptChapter(q);
+  // (a longer quote may have no letter, or only an author)
+  for (const [cls, t] of [[".x-book", excerptBook(q)], [".x-chapter", excerptChapter(q)], [".s-title", q.title]]) { const n = c.el.querySelector(cls); n.textContent = t; n.hidden = !t; }
   const ld = c.el.querySelector(".x-lead"); ld.textContent = q.lead || ""; ld.hidden = !q.lead;
   fitSermon(c);
   if (!c.el.isConnected) requestAnimationFrame(() => fitSermon(c));
@@ -422,7 +430,7 @@ function fitSermon(c) {
   const art = c.el.querySelector(".s");
   if (!art || !c.el.isConnected || !c.el.clientHeight) return;
   const body = art.querySelector(".s-body");
-  art.classList.remove("scrolls");
+  art.classList.remove("scrolls", "short");
   c.fitH = art.clientHeight;
   // fits when the last line ends at least 3 px above the panel's bottom edge (measured from where the lines
   // really are, not scrollHeight, and with a margin so "only just fits" can't round the wrong way)
@@ -434,7 +442,8 @@ function fitSermon(c) {
   body.scrollTop = 0;
   // excerpts are running prose: keep them a little larger, and let the longest scroll
   const MAX = c.type === "excerpt" ? 17 : 17.5, MIN = c.type === "excerpt" ? 12.5 : 11.5;
-  if (fits(MAX)) return;
+  // a longer quote with room to spare: the panel closes around it, in the middle of the screen
+  if (fits(MAX)) { if ((getQ(c.qid) || {}).long) art.classList.add("short"); return; }
   if (!fits(MIN)) { art.classList.add("scrolls"); art.classList.remove("at-end"); fits(c.type === "excerpt" ? 14 : 12.5); body.scrollTop = 0; return; }
   let lo = MIN, hi = MAX;
   for (let i = 0; i < 7; i++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
@@ -659,7 +668,7 @@ function toggleFav(q, force) {
   saveFavs(); updateDock();
   toast(f ? "Added to favorites" : "Removed from favorites", 1300);
 }
-const quoteText = q => q.x
+const quoteText = q => q.long ? `${q.quoted ? `“${q.t}”` : q.t}\n— ${q.a}` : q.x
   ? [...(q.lead ? [q.lead] : []), q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
   : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
@@ -687,7 +696,11 @@ function sayRef(r) {
 }
 function spokenParts(q, max = 220) {
   const parts = [];
-  if (q.x) {
+  if (q.long) {
+    if (q.title) parts.push(q.title);
+    for (const l of q.lines) { if (l.r) parts.push(sayRef(l.r) + "."); parts.push(l.t); }
+    if (q.book) parts.push(q.book);
+  } else if (q.x) {
     if (q.lead) parts.push(q.lead);
     parts.push(q.title === "Chapter Introduction" ? "Chapter Introduction. " + q.chapter : q.title);
     for (const l of q.lines) { if (l.r) parts.push(sayRef(l.r) + "."); if (l.t) parts.push(l.t); }
@@ -1068,8 +1081,8 @@ function startKeepAwake(q) {
     setAudioSession();
     playSilence(); startLifeline();
     if ("mediaSession" in navigator && !mixing()) {
-      const title = q.x || q.s ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
-      navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
+      const title = (q.x || q.s) && q.title ? q.title : q.t.length > 60 ? q.t.slice(0, 57).trim() + "…" : q.t;
+      navigator.mediaSession.metadata = new MediaMetadata({ title, artist: q.long ? q.book || "Words of Life" : q.x ? excerptBook(q) : q.s ? "Sermon" : (q.a || "Words of Life"), album: "Words of Life",
         artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
       navigator.mediaSession.playbackState = "playing";
       for (const act of ["pause", "stop"]) try { navigator.mediaSession.setActionHandler(act, () => stopSpeaking()); } catch {}
@@ -1579,7 +1592,7 @@ const setMode = m => showTab(m);
 // start a tab's feed over on one quote or sermon (View in feed, notifications)
 function openOn(id) {
   const q = getQ(id); if (!q) return;
-  const tab = q.s ? "sermons" : q.x ? "excerpts" : "quotes";
+  const tab = q.s ? "sermons" : q.x && !q.long ? "excerpts" : "quotes";
   openFirst = id;
   showTab(tab, 0);
   resetFeed();
@@ -1844,10 +1857,10 @@ function openQuote(q, fromLibrary) {
   $("#qvText").textContent = q.s || q.x ? quoteText(q) : q.t;
   $("#qvText").classList.toggle("sermon-view", !!(q.s || q.x));
   $("#qvAuthor").textContent = q.s || q.x ? "" : (q.a || "");
-  $("#quoteTitle").textContent = q.s ? "This sermon" : q.x ? "This excerpt" : "This quote";
+  $("#quoteTitle").textContent = q.s ? "This sermon" : q.x && !q.long ? "This excerpt" : "This quote";
   $("#qvFav").textContent = isFav(q) ? "Unfavorite" : "Favorite";
   const hide = $("#qvHide"); hide.classList.remove("armed"); hide.textContent = S.hidden.has(q.id) ? "Show in my feed again" : "Hide from my feed";
-  const url = q.x ? (S.xdoc && S.xdoc.urls && S.xdoc.urls[q.doc || 0]) : ((q.s ? S.sdoc : S.doc) || {}).url;
+  const url = q.x && !q.long ? (S.xdoc && S.xdoc.urls && S.xdoc.urls[q.doc || 0]) : ((q.s ? S.sdoc : S.doc) || {}).url;
   const docA = $("#qvDoc"); docA.hidden = !url; if (url) docA.href = url;
   openSheet($("#sheetQuote"));
 }
@@ -1887,7 +1900,7 @@ function renderLibrary() {
   const total = list.length;
   if (libFilter === "fav") list = list.filter(isFav);
   if (libFilter === "noa") list = list.filter(q => !q.a);
-  if (qs) list = list.filter(q => norm(q.x ? [q.book, q.chapter, q.lead, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
+  if (qs) list = list.filter(q => norm(q.long ? [q.t, q.a, q.chapter, q.lead].join(" ") : q.x ? [q.book, q.chapter, q.lead, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
     : q.s ? q.title + " " + q.lines.map(l => l.r + " " + l.t).join(" ") : q.t + " " + q.a).includes(qs));
   $("#libCount").textContent = qs || libFilter !== "all" ? `${fmt(list.length)} of ${fmt(total)} ${word}` : `${fmt(total)} ${word}, in your doc's order`;
   const box = $("#libList"); box.innerHTML = "";
@@ -1895,9 +1908,9 @@ function renderLibrary() {
   const frag = document.createDocumentFragment();
   for (const q of list.slice(0, libShown)) {
     const b = document.createElement("button"); b.className = "lib-row"; b.dataset.id = q.id;
-    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x ? (q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title) : q.s ? q.title : q.t;
+    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x && !q.long ? (q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title) : q.s ? q.title : q.t;
     const a = document.createElement("span"); a.className = "a";
-    a.textContent = (q.x ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
+    a.textContent = (q.x && !q.long ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
     b.append(t, a); if (isFav(q)) b.insertAdjacentHTML("beforeend", HEART);
     frag.appendChild(b);
   }
@@ -2094,7 +2107,7 @@ async function uploadPhotos(files) {
 
 /* ============ boot ============ */
 updateTabs();
-if (S.doc && S.doc.text) S.quotes = new Map(parseDocText(S.doc.text).map((p, i) => [p.k, { id: p.k, t: p.t, a: p.a, i }]));
+if (S.doc && S.doc.text) S.quotes = quoteMap(S.doc.text);
 if (!takeHashQuote() && !openFirst) {
   // opened again within 15 minutes (or the iPhone reloaded it): back to the same card
   const place = store.get("place", null);

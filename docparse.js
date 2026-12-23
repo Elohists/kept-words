@@ -13,7 +13,8 @@ function cleanAuthor(a) {
 }
 const norm = t => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 /* Reads the Google Doc's plain text: quotes in quotation marks, each followed by a "- Author" line.
-   Everything from the "Longer Quotes and Father's Handwritten Notes and Letters" heading down is left out. */
+   Everything from the "Longer Quotes and Father's Handwritten Notes and Letters" heading down is left to
+   parseLongQuotes (so hourly notifications, which use only this, never send a letter). */
 function parseDocText(raw) {
   let lines = String(raw || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\u000b/g, "\n").split("\n");
   const cut = lines.findIndex(l => DOC_CUTOFF.test(l));
@@ -45,6 +46,59 @@ function parseDocText(raw) {
   for (const q of out) { const k = norm(q.t); if (!k) continue; if (seen.has(k)) { dupes++; continue; } seen.add(k); res.push({ ...q, k }); }
   res.dupes = dupes;
   return res;
+}
+/* The part under "Longer Quotes and Father's Handwritten Notes and Letters": shown on the excerpts' reading panel.
+   Each is a quote of one or more paragraphs with its "- Source" line under it:
+     - From Christ Ahnsahnghong’s handwritten notes, “How to Meet God”   → source + title
+     - Father’s letter on June 19, 1978                                  → title
+     - Father                                                            → just the author
+   "–Father’s Letter #7: “Open this just before returning home at last.”–" starts a letter: what follows, up to the next
+   one, belongs to it. A "- Heading:" line above unquoted lines is that block's title (it ends at a blank line). */
+const LONG_LETTER = /^[-–—\s]*(Father.?s Letter #\s?\d+)\s*:?\s*(.*)$/i;
+function parseLongQuotes(raw) {
+  const all = String(raw || "").replace(/\r\n?/g, "\n").replace(/\u000b/g, "\n").split("\n").map(l => l.replace(INVIS, "").replace(/[ \t\u00a0]+/g, " ").trim());
+  const cut = all.findIndex(l => DOC_CUTOFF.test(l));
+  if (cut < 0) return [];
+  const out = [], seen = new Set();
+  let buf = [], from = "", head = "", letter = "", about = "";
+  // the outer quotation marks go, unless they only close partway through ("…word”. “None but…")
+  const unquote = t => {
+    const s = t.replace(/^[“"]/, "").replace(/[”"]$/, "").trim();
+    let d = 0; for (const ch of s) { if (ch === "“") d++; else if (ch === "”" && --d < 0) return t; }
+    return s;
+  };
+  const emit = () => {
+    if (buf.length) {
+      const whole = buf.join("\n"), text = head ? whole : unquote(whole), a = head || cleanAuthor(from).replace(/^from\s+/i, "");
+      // “title” at the end of the source line (some lack a closing mark, or have a note such as "(Newer Translation)" after it)
+      const m = !head && a.match(/^(.+?),?\s*“([^“]+?)[”"]?\.?\s*(\([^()]*\))?$/), bare = !head && Object.values(AUTHOR_NAMES).includes(a);
+      const k = norm(text);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push({
+          k, t: text, a, quoted: !head && text !== whole, letter, about,
+          source: m ? m[1] + (m[3] ? " " + m[3] : "") : bare ? a : "", title: m ? m[2].replace(/\.$/, "").trim() : bare ? "" : a,
+          lines: text.split("\n").map(l => { const r = l.match(/^\(([^()]*\d+:\d[^()]*)\)\s*(.+)$/); return r ? { r: r[1], t: r[2] } : { r: "", t: l }; })
+        });
+      }
+    }
+    buf = []; from = ""; head = "";
+  };
+  for (const l of all.slice(cut + 1)) {
+    if (!l) { if (from || (head && buf.length)) emit(); continue; }
+    const m = !buf.length && l.match(LONG_LETTER);
+    if (m) { emit(); letter = m[1]; about = m[2].replace(/^[-–—“"\s]+|[-–—”"\s]+$/g, ""); continue; }
+    if (/^[-–—―]\s*/.test(l)) {
+      const s = l.replace(/^[-–—―]+\s*/, "");
+      if (buf.length) from = from ? from + " " + s : s;
+      else if (/:$/.test(s)) head = s.replace(/:$/, "");
+      continue;
+    }
+    if (from) emit();
+    buf.push(l);
+  }
+  emit();
+  return out;
 }
 /* Sermons doc: outlines, each starting with a title line that ends in a label with a dash,
    e.g. "Lord, to Whom Shall We Go? (1-19)", "Faith Is Salvation (Transcription-237)",
@@ -121,4 +175,4 @@ function parseExcerptText(raw) {
   return out.filter(x => x.lines.some(l => l.t));
 }
 /* DOCPARSE:END */
-if (typeof module !== "undefined") module.exports = { parseDocText, parseSermonText, parseExcerptText, norm, cleanText, cleanAuthor };
+if (typeof module !== "undefined") module.exports = { parseDocText, parseLongQuotes, parseSermonText, parseExcerptText, norm, cleanText, cleanAuthor };

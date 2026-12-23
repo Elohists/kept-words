@@ -7,7 +7,7 @@ A home-screen web app for iPhone that shows the quotes you keep, one at a time, 
 ## How it fits together
 
 - **The app** (`index.html`, `app.js`, `styles.css`, `painter.js`, `docparse.js`) is a static site hosted on GitHub Pages. It contains no quotes and no private links.
-- **The Google Doc** is the master list. Everything from the heading "Longer Quotes and Father's Handwritten Notes and Letters" down is never sent anywhere.
+- **The Google Doc** is the master list. What's under the heading "Longer Quotes and Father's Handwritten Notes and Letters" is in the Quotes tab too, on the excerpts' reading panel; it's never used for the hourly notifications.
 - **The Apps Script** (`apps-script/Code.gs`) lives inside the Google Doc. It reads the quotes section, adds quotes from the app's + button, and keeps the list of phones that turned on hourly quotes. Its web app link is private and is pasted into the app once.
 - **Bible verses** (`bible.js`, `bible/bsb.json`): tapping a scripture reference on a sermon or excerpt opens a bubble with the verses from the Berean Standard Bible (public domain), with a "Read in NIV" link that opens the passage in the YouVersion Bible app (or bible.com if the app isn't installed). The Bible text downloads once (about 1.2 MB) and stays on the phone for offline reading.
 - **Reading aloud:** the speaker button reads the quote, excerpt or sermon on screen; the keep-going button reads card after card, with a sleep timer. Voices: Google's natural voices (Cloud Text-to-Speech, through your Apps Script, needs internet; setup step 6) or the iPhone's own. Voice and speed are in Settings. "Over my music" (Settings, iOS 16.4+) lets it read over Apple Music or Spotify while the app is open.

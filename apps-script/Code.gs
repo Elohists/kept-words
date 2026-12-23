@@ -6,8 +6,8 @@
  * Keep the web app link private: anyone who has it can read your quotes
  * section, add quotes to it, and see which phones get the hourly notifications.
  *
- * Only the quotes section leaves Google. Everything from the heading
- * "Longer Quotes and Father's Handwritten Notes and Letters" down is cut off here.
+ * The whole quotes doc is sent, including the part under the heading
+ * "Longer Quotes and Father's Handwritten Notes and Letters".
  *
  * Sermons: put your sermons doc's ID in SERMONS_DOC_ID below (the long part of its link
  * between /d/ and /edit), run testSermons once to approve access, then deploy a new version.
@@ -204,9 +204,8 @@ function updateTitle_(doc) {
 }
 
 function quotesFrom_(doc) {
-  const lines = doc.getBody().getText().split('\n');
-  const cut = lines.findIndex(function (l) { return CUTOFF.test(l); });
-  const text = (cut >= 0 ? lines.slice(0, cut) : lines).join('\n');
+  // the whole doc, the longer quotes and Father's notes and letters included (the app shows those as reading cards)
+  const text = doc.getBody().getText();
   return { ok: true, name: doc.getName(), url: doc.getUrl(), text: text };
 }
 
