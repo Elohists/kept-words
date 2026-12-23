@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.10.1";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -1294,11 +1294,12 @@ async function saveAllRun() {
     catch (e) { if (!e || e.code !== "script") throw e; driveWhy = cloudMsg(e); cloudNote(driveWhy); }
     // speech this phone already has, without a copy in Drive yet
     if (drive) {
-      const send = Object.keys(voiceIndex()).map(nameOf).filter(k => k && !drive.has(k)); let at = 0, sent = 0;
+      const have = Object.keys(voiceIndex()).map(nameOf).filter(Boolean), send = have.filter(k => !drive.has(k));
+      let at = 0, sent = have.length - send.length;   // the count starts at what's in Drive already, so it doesn't look like starting over
       const sender = async () => {
         while (SA.on && !driveWhy && at < send.length) {
           const some = send.slice(at, at += 4);
-          SA.msg = `Copying to your Google Drive: ${sent.toLocaleString("en-US")} of ${send.length.toLocaleString("en-US")}`; drawSaveAll();
+          SA.msg = `Copying to your Google Drive: ${sent.toLocaleString("en-US")} of ${have.length.toLocaleString("en-US")}`; drawSaveAll();
           // Drive refusing (full, say) doesn't stop the saving on the phone
           try { const kept = await saTry(() => driveKeep(some)); if (kept) { kept.forEach(k => drive.add(k)); sent += some.length; } }
           catch (e) { if (!e || e.code !== "script") throw e; driveWhy = cloudMsg(e); cloudNote(driveWhy); }
