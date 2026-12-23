@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.9.3";
+const APP_VERSION = "1.10.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -829,9 +829,10 @@ function cloudMsg(e) {
     const m = e.message || "";
     if (m === "unknown action") return "the Apps Script needs updating (paste the new Code.gs and deploy a new version)";
     if (m === "no voice key") return "the voice key isn't in Apps Script yet (Script Properties → TTS_KEY)";
-    return m.replace(/^google: /, "Google says: ");
+    return m.replace(/^google: /, "Google says: ").replace(/^drive: /, "Google Drive says: ");
   }
   if (e && e.code === "offline") return "you're offline";
+  if (e && e.code === "month") return "this month's free amount is used";
   if (e && e.code === "timeout") return "Google took too long";
   return "couldn't reach your Apps Script";
 }
@@ -879,10 +880,54 @@ const SAVE_MONTH = 900e3;
 const monthNow = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
 function monthChars() { const m = store.get("ttsMonth", null); return m && m.m === monthNow() ? m.n : 0; }
 function countChars(n) { store.set("ttsMonth", { m: monthNow(), n: monthChars() + n }); }
-async function cloudSpeech(texts, voice, rate) {
+const postScript = o => callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(o) });
+/* ---- Copies in the owner's Google Drive (1.10.0): the script keeps every piece of speech in a private folder,
+   so another device gets it from there without using the free characters. Save all has the script keep what it
+   makes; speech made while reading is sent there afterwards (driveQ), so reading never waits for it. ---- */
+const nameOf = key => (/([0-9a-f]{32})\.mp3$/.exec(key) || [])[1];
+const keyOf = name => new URL("voice-cache/" + name + ".mp3", location.href).href;
+// the names of the pieces in Drive; {old: true} when the script doesn't know about Drive yet
+async function driveList() {
+  const names = new Set(); let next = "";
+  try {
+    do { const j = await postScript({ action: "speechList", next }); j.names.forEach(n => names.add(n)); next = j.next; } while (next);
+  } catch (e) { if (e && e.code === "script" && e.message === "unknown action") return { old: true }; throw e; }
+  store.set("driveCount", names.size);
+  return { names };
+}
+const toBase64 = blob => new Promise((yes, no) => { const r = new FileReader(); r.onload = () => yes(String(r.result).split(",")[1] || ""); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+// send up to a few saved pieces to Drive; pieces that turn out not to be on the phone any more leave the index
+async function driveKeep(names) {
+  const cache = await caches.open(VOICE_CACHE), items = [], lost = [];
+  for (const k of names) { const r = await cache.match(keyOf(k)); if (r) items.push({ k, d: await toBase64(await r.blob()) }); else lost.push(k); }
+  if (lost.length) { const idx = voiceIndex(); lost.forEach(k => delete idx[keyOf(k)]); store.set("voiceIdx", idx); }
+  if (items.length) await postScript({ action: "keepSpeech", items });
+  return items.map(x => x.k);
+}
+let driveTimer = 0, driveBusy = false, driveProblem = "";   // what Drive last said when the script couldn't keep a copy
+function driveSoon(add, wait = 8000) {
+  if (add.length) store.set("driveQ", [...new Set([...store.get("driveQ", []), ...add])].slice(-3000));
+  clearTimeout(driveTimer); driveTimer = setTimeout(driveFlush, wait);
+}
+async function driveFlush() {
+  if (driveBusy || SA.on || !S.src || navigator.onLine === false) return;
+  driveBusy = true;
+  try {
+    for (;;) {
+      const some = store.get("driveQ", []).slice(0, 4); if (!some.length || SA.on) break;
+      await driveKeep(some);
+      store.set("driveQ", store.get("driveQ", []).filter(k => !some.includes(k)));
+    }
+  } catch (e) { cloudNote("copy to Google Drive waits: " + cloudMsg(e)); }   // stays in the queue: tried again with the next card or opening
+  driveBusy = false;
+}
+setTimeout(() => { if (store.get("driveQ", []).length) driveSoon([], 0); }, 30000);
+
+// save: Save all is asking (the script keeps the copy in Drive, and stops at the month's free amount: {code: "month"})
+async function cloudSpeech(texts, voice, rate, save = false) {
   let cache = null, keys = null;
   try { cache = await caches.open(VOICE_CACHE); keys = await Promise.all(texts.map(t => voiceKey(voice, rate, t))); } catch { cache = null; }
-  const blobs = new Array(texts.length), sizes = new Array(texts.length);
+  const blobs = new Array(texts.length), sizes = new Array(texts.length); let short = false;
   if (cache) await Promise.all(keys.map(async (k, i) => { try { const r = await cache.match(k); if (r) blobs[i] = await r.blob(); } catch {} }));
   const missing = texts.map((t, i) => i).filter(i => !blobs[i]);
   if (missing.length) {
@@ -891,7 +936,7 @@ async function cloudSpeech(texts, voice, rate) {
     // a dropped connection (common when the phone switches network or is in the background) is tried again
     let j;
     for (let tries = 0; ; tries++) {
-      try { j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate }) }); break; }
+      try { j = await callScript({ method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "speak", texts: ask, voice, rate, save, used: { m: monthNow(), n: monthChars() } }) }); break; }
       catch (e) {
         if (tries >= 2 || !e || !["network", "timeout", "offline"].includes(e.code)) throw e;
         cloudNote(`request failed (${e.code}), trying again`);
@@ -899,9 +944,17 @@ async function cloudSpeech(texts, voice, rate) {
       }
     }
     if (!Array.isArray(j.audio) || j.audio.length !== ask.length) throw new Error("no sound came back");
-    countChars(ask.reduce((a, t) => a + t.length, 0));
-    cloudNote(`${ask.length} piece${ask.length === 1 ? "" : "s"}, ${ask.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    // the script counts for every device together; one that doesn't yet is counted here
+    if (j.month && j.month.m === monthNow()) store.set("ttsMonth", { m: j.month.m, n: Math.max(j.month.n, monthChars()) });
+    else if (!j.month) countChars(ask.reduce((a, t) => a + t.length, 0));
+    short = j.audio.some(a => !a);
+    driveProblem = j.driveError || "";
+    if (driveProblem) cloudNote("Google Drive: " + driveProblem);
+    else if (Array.isArray(j.kept) && cache) { const send = missing.filter((i, n) => j.audio[n] && !j.kept[n]).map(i => nameOf(keys[i])); if (send.length) driveSoon(send); }
+    const fromDrive = Array.isArray(j.kept) && !save ? j.kept.filter(Boolean).length : 0;
+    cloudNote(`${ask.length} piece${ask.length === 1 ? "" : "s"}, ${ask.join(" ").length} letters: ${((performance.now() - t0) / 1000).toFixed(1)} s${fromDrive ? ` (${fromDrive} from Drive)` : ""}`);
     missing.forEach((i, n) => {
+      if (!j.audio[n]) return;
       const bin = atob(j.audio[n]), a = new Uint8Array(bin.length);
       for (let x = 0; x < bin.length; x++) a[x] = bin.charCodeAt(x);
       blobs[i] = new Blob([a], { type: "audio/mpeg" }); sizes[i] = a.length;
@@ -912,6 +965,7 @@ async function cloudSpeech(texts, voice, rate) {
   } else cloudNote(`${texts.length} piece${texts.length === 1 ? "" : "s"} saved on this phone`);
   if (cache) voiceUsed(keys, sizes);
   cloudProblem = "";
+  if (short) throw { code: "month" };
   return blobs.map(b => URL.createObjectURL(b));
 }
 const cloudTracks = new Map();   // the speech of a card being read (and, when keeping going, the next one): key -> {k, clips}
@@ -1166,7 +1220,8 @@ function drawCloud() {
   const saved = voiceSaved();
   $("#voiceLog").hidden = !chosenCloud() || (!cloudLog.length && !saved);
   $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB`,
-    `Sent to Google this month: ${Math.round(monthChars() / 1e3)}k of 1,000k free characters`, ...cloudLog].join("\n");
+    `Sent to Google this month: ${Math.round(monthChars() / 1e3)}k of 1,000k free characters`,
+    ...(store.get("driveCount", 0) ? [`Copies in your Google Drive: ${store.get("driveCount", 0).toLocaleString("en-US")} pieces`] : []), ...cloudLog].join("\n");
   drawSaveAll(); countSaved();
   n.textContent = !chosenCloud() ? "Google's voice sounds the most natural. It needs the internet."
     : !S.src ? "Connect your Google Doc first: Google's voice comes through your Apps Script."
@@ -1174,8 +1229,10 @@ function drawCloud() {
     : "Google's voice needs the internet. Offline, the iPhone voice reads.";
 }
 /* ---- Save all: every quote, then every excerpt, saved for offline in the chosen voice and speed ----
-   Only the pieces not saved yet are asked for, so it picks up where it stopped. It stops for the month at
-   SAVE_MONTH characters (free), and pauses while the app is in the background (iOS suspends it). */
+   First, speech already on this phone that has no copy in the owner's Google Drive is sent there. Then only the
+   pieces not saved yet are asked for, so it picks up where it stopped. Pieces with a copy in Drive are free and
+   always fetched; new ones stop for the month at SAVE_MONTH characters. It pauses while the app is in the
+   background (iOS suspends it). */
 const SA = { on: false, paused: false, stage: "", done: { q: 0, x: 0 }, total: { q: 0, x: 0 }, msg: "", lock: null, counted: "" };
 const saveLists = () => ({
   q: [...S.quotes.values()].filter(q => !S.hidden.has(q.id)).sort((a, b) => a.i - b.i),
@@ -1184,8 +1241,21 @@ const saveLists = () => ({
 // which pieces of a card aren't saved yet (by the saved-speech index; no audio is read)
 async function unsavedPieces(q, voice, rate, idx) {
   const parts = cloudPieces(q), out = [];
-  for (const t of parts) if (!idx[await voiceKey(voice, rate, t)]) out.push(t);
+  for (const t of parts) { const k = await voiceKey(voice, rate, t); if (!idx[k]) out.push({ t, k }); }
   return out;
+}
+const SAwait = async () => { while (SA.paused && SA.on) await new Promise(r => setTimeout(r, 500)); };
+// one request of Save all: cut off by the app going to the background, it's tried again when it's back
+async function saTry(fn) {
+  for (let tries = 0; ;) {
+    await SAwait(); if (!SA.on) return;
+    try { return await fn(); }
+    catch (e) {
+      const dropped = e && ["network", "timeout", "offline"].includes(e.code);
+      if (dropped && (SA.paused || ++tries < 3)) { await new Promise(r => setTimeout(r, 1500)); continue; }
+      throw e;
+    }
+  }
 }
 // how much is saved already, for the note (worked out when Settings opens)
 async function countSaved() {
@@ -1214,57 +1284,77 @@ function drawSaveAll() {
 }
 async function saveAllRun() {
   const voice = cloudVoice(), rate = Number(store.get("rate", 1)) || 1;
-  SA.on = true; SA.msg = ""; SA.counted = "";
+  SA.on = SA.busy = true; SA.msg = ""; SA.counted = "";
   try { if (navigator.wakeLock) SA.lock = await navigator.wakeLock.request("screen"); } catch {}
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch {}
-  let stopWhy = "";
+  let capped = false, drive = null, driveWhy = "";
   try {
+    SA.msg = "Checking your Google Drive…"; drawSaveAll();
+    try { const d = await saTry(driveList); if (d && d.old) driveWhy = "old"; else if (d) drive = d.names; }
+    catch (e) { if (!e || e.code !== "script") throw e; driveWhy = cloudMsg(e); cloudNote(driveWhy); }
+    // speech this phone already has, without a copy in Drive yet
+    if (drive) {
+      const send = Object.keys(voiceIndex()).map(nameOf).filter(k => k && !drive.has(k)); let at = 0, sent = 0;
+      const sender = async () => {
+        while (SA.on && !driveWhy && at < send.length) {
+          const some = send.slice(at, at += 4);
+          SA.msg = `Copying to your Google Drive: ${sent.toLocaleString("en-US")} of ${send.length.toLocaleString("en-US")}`; drawSaveAll();
+          // Drive refusing (full, say) doesn't stop the saving on the phone
+          try { const kept = await saTry(() => driveKeep(some)); if (kept) { kept.forEach(k => drive.add(k)); sent += some.length; } }
+          catch (e) { if (!e || e.code !== "script") throw e; driveWhy = cloudMsg(e); cloudNote(driveWhy); }
+        }
+      };
+      await Promise.all([sender(), sender()]);
+      store.set("driveQ", store.get("driveQ", []).filter(k => !drive.has(k)));
+    }
+    if (SA.on) SA.msg = "";
     for (const m of ["q", "x"]) {
+      if (!SA.on) break;
       if (m === "x" && !S.excerpts.size) { SA.msg = "Getting the excerpts…"; drawSaveAll(); await refreshExcerpts(false); SA.msg = ""; }
-      const list = saveLists()[m];
+      const list = saveLists()[m], idx = voiceIndex();
       SA.total[m] = list.length; SA.done[m] = 0; drawSaveAll();
       // two requests in flight, five pieces each; a card counts as done when all its pieces are in
       let i = 0;
       const worker = async () => {
         while (SA.on && i < list.length) {
-          if (SA.paused) { await new Promise(r => setTimeout(r, 500)); continue; }
-          const q = list[i++];
-          const todo = await unsavedPieces(q, voice, rate, voiceIndex());
-          for (let p = 0; p < todo.length && SA.on; p += 5) {
-            const batch = todo.slice(p, p + 5), size = batch.reduce((a, t) => a + t.length, 0);
-            if (monthChars() + size > SAVE_MONTH) { SA.on = false; stopWhy = "month"; break; }
-            while (SA.paused && SA.on) await new Promise(r => setTimeout(r, 500));
-            let tries = 0;
-            for (;;) {
-              try { (await cloudSpeech(batch, voice, rate)).forEach(u => URL.revokeObjectURL(u)); break; }
-              catch (e) {
-                // a request cut off by the app going to the background is tried again when it's back
-                if (SA.paused || (++tries < 3 && e && (e.code === "network" || e.code === "timeout"))) { await new Promise(r => setTimeout(r, 1500)); continue; }
-                throw e;
-              }
-            }
+          const todo = await unsavedPieces(list[i++], voice, rate, idx);
+          const free = drive ? todo.filter(p => drive.has(nameOf(p.k))) : [], make = todo.filter(p => !free.includes(p));
+          let missed = false;
+          for (const [group, isFree] of [[free, true], [make, false]]) for (let p = 0; p < group.length && SA.on; p += 5) {
+            const batch = group.slice(p, p + 5), size = batch.reduce((a, x) => a + x.t.length, 0);
+            if (!isFree && (capped || monthChars() + size > SAVE_MONTH)) { capped = missed = true; break; }
+            try {
+              const urls = await saTry(() => cloudSpeech(batch.map(x => x.t), voice, rate, true));
+              if (!urls) return;   // stopped
+              urls.forEach(u => URL.revokeObjectURL(u)); batch.forEach(x => { idx[x.k] = 1; if (drive && !driveProblem) drive.add(nameOf(x.k)); });
+              if (driveProblem && !driveWhy) driveWhy = "Google Drive says: " + driveProblem;
+            } catch (e) { if (e && e.code === "month") { capped = missed = true; break; } throw e; }
           }
-          if (SA.on) { SA.done[m]++; drawSaveAll(); }
+          // nothing more to get this month without copies in Drive to fetch
+          if (capped && !drive) return;
+          if (SA.on && !missed) { SA.done[m]++; if (todo.length || SA.done[m] % 50 === 0) drawSaveAll(); }
         }
       };
       await Promise.all([worker(), worker()]);
-      if (!SA.on) break;
+      if (capped && !drive) break;
     }
-  } catch (e) { stopWhy = "error"; SA.msg = "Stopped: " + cloudMsg(e); cloudNote("save all stopped: " + cloudMsg(e)); }
+  } catch (e) { SA.on = false; SA.msg = "Stopped: " + cloudMsg(e); cloudNote("save all stopped: " + cloudMsg(e)); }
   const finished = SA.on;
-  SA.on = false; SA.paused = false;
+  SA.on = SA.busy = SA.paused = false;
   try { if (SA.lock) SA.lock.release(); } catch {} SA.lock = null;
-  if (stopWhy === "month") {
+  if (drive) store.set("driveCount", drive.size);
+  if (finished && capped) {
     const d = new Date(); const next = new Date(d.getFullYear(), d.getMonth() + 1, 1).toLocaleDateString("en-US", { month: "long", day: "numeric" });
     SA.msg = `This month's free amount is used. Tap Save all again from ${next} to carry on.`;
     store.set("saveAllWait", monthNow());
   } else if (finished) { SA.msg = ""; store.set("saveAllWait", ""); toast("Every quote and excerpt is saved for offline listening."); }
+  if (finished && driveWhy) toast(driveWhy === "old" ? "To keep copies in your Google Drive, update the Apps Script first." : `Not everything was copied to your Google Drive. ${driveWhy.replace(/\.?$/, ".")}`, 6000);
   drawSaveAll(); drawCloud();
 }
 $("#saveAll").onclick = () => {
   if (SA.on) { SA.on = false; SA.msg = "Stopped. Tap Save all to carry on."; drawSaveAll(); return; }
+  if (SA.busy) { toast("Still finishing the last request. Try again in a moment."); return; }
   if (!navigator.onLine) { toast("Saving speech needs the internet."); return; }
-  if (monthChars() >= SAVE_MONTH - 3000) { SA.msg = "This month's free amount is used. It carries on next month."; drawSaveAll(); return; }
   saveAllRun();
 };
 // iOS suspends the app in the background: pause, and carry on when it's back

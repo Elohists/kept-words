@@ -67,10 +67,12 @@ function excerpts_(have) {
     names: docs.map(function (d) { return d.getName(); }), urls: docs.map(function (d) { return d.getUrl(); }) };
 }
 
-/** Run this once from the editor to approve reaching Google's voices and check the voice key: the log says "voice works" and the size of the sound. */
+/** Run this once from the editor to approve Google's voices and Drive, and to check both: the log says "voice works" and "Drive works". */
 function testVoice() {
-  const r = speak_({ texts: ['This is how your quotes will sound.'], voice: 'en-US-Chirp3-HD-Aoede', rate: 1 });
-  Logger.log(r.ok ? 'voice works: ' + r.audio[0].length + ' characters of sound' : r.error);
+  const r = speak_({ texts: ['This is how your quotes will sound.'], voice: 'en-GB-Chirp3-HD-Charon', rate: 1, save: true });
+  if (!r.ok) { Logger.log(r.error); return; }
+  Logger.log(r.audio[0] ? 'voice works: ' + r.audio[0].length + ' characters of sound' : "voice not tried: this month's free amount is used");
+  Logger.log(r.driveError ? 'Drive problem: ' + r.driveError : 'Drive works: the folder "' + SPEECH_FOLDER + '" is in your Drive');
 }
 
 /** Run this once from the editor (select it and press Run) to approve reading the excerpts docs. */
@@ -110,7 +112,13 @@ function doPost(e) {
     saveSubs_(subs_().filter(function (s) { return s.sub.endpoint !== body.endpoint; }));
     return reply_({ ok: true });
   }
-  if (body.action === 'speak') return reply_(speak_(body));
+  if (body.action === 'speak') {
+    try { return reply_(speak_(body)); } catch (err) { return reply_({ ok: false, error: String(err.message || err) }); }
+  }
+  if (body.action === 'speechList' || body.action === 'keepSpeech') {
+    try { return reply_(body.action === 'speechList' ? speechList_(body) : keepSpeech_(body)); }
+    catch (err) { return reply_({ ok: false, error: 'drive: ' + String(err.message || err) }); }
+  }
   if (body.action !== 'add') return reply_({ ok: false, error: 'unknown action' });
   const t = String(body.t || '').trim();
   const a = String(body.a || '').trim();
@@ -218,36 +226,141 @@ function test() {
    The key is a Google Cloud API key allowed to use the Text-to-Speech API, saved in
    Project Settings → Script Properties as TTS_KEY. It never leaves this script. */
 function speak_(body) {
-  const key = PropertiesService.getScriptProperties().getProperty('TTS_KEY');
-  if (!key) return { ok: false, error: 'no voice key' };
+  const props = PropertiesService.getScriptProperties();
   const texts = Array.isArray(body.texts) ? body.texts.map(String).slice(0, 8) : [];
   if (!texts.length || texts.some(function (t) { return !t.trim() || t.length > 2000; })) return { ok: false, error: 'bad text' };
   const voice = String(body.voice || '');
   if (!/^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9-]+$/.test(voice)) return { ok: false, error: 'bad voice' };
   const rate = Math.min(2, Math.max(0.5, Number(body.rate) || 1));
+  const names = texts.map(function (t) { return speechName_(voice, Number(body.rate) || 1, t); });
+  const audio = texts.map(function () { return null; }), kept = texts.map(function () { return false; });
+
+  // speech made before comes from the Drive folder and costs nothing; if Drive can't be reached, Google is asked as usual
+  let folder = null, driveError = '';
+  try {
+    folder = speechFolder_();
+    const found = findSpeech_(folder, names);
+    names.forEach(function (n, i) { if (found[n]) { audio[i] = Utilities.base64Encode(found[n].getBlob().getBytes()); kept[i] = true; } });
+  } catch (e) { driveError = String(e.message || e); }
+
+  const need = texts.map(function (t, i) { return i; }).filter(function (i) { return !audio[i]; });
+  const size = need.reduce(function (a, i) { return a + texts[i].length; }, 0);
+  const answer = function (month, short) {
+    const r = { ok: true, audio: audio, kept: kept, month: month };
+    if (short) r.short = true;
+    if (driveError) r.driveError = driveError;
+    return r;
+  };
+  if (!need.length) return answer(addChars_(0, body.used, 0).month);
+
+  const key = props.getProperty('TTS_KEY');
+  if (!key) return { ok: false, error: 'no voice key' };
+  // Save all (body.save) stops at SAVE_MONTH for all devices together; reading a card is never held back
+  const room = addChars_(size, body.used, body.save ? SAVE_MONTH : 0);
+  if (!room.ok) return answer(room.month, true);
   const ask = function (withRate) {
-    return UrlFetchApp.fetchAll(texts.map(function (t) {
+    return UrlFetchApp.fetchAll(need.map(function (i) {
       const audioConfig = { audioEncoding: 'MP3' };
       if (withRate && rate !== 1) audioConfig.speakingRate = rate;
       return {
         url: 'https://texttospeech.googleapis.com/v1/text:synthesize',
         method: 'post', contentType: 'application/json', muteHttpExceptions: true,
         headers: { 'X-Goog-Api-Key': key },
-        payload: JSON.stringify({ input: { text: t }, voice: { languageCode: voice.split('-').slice(0, 2).join('-'), name: voice }, audioConfig: audioConfig })
+        payload: JSON.stringify({ input: { text: texts[i] }, voice: { languageCode: voice.split('-').slice(0, 2).join('-'), name: voice }, audioConfig: audioConfig })
       };
     }));
   };
   let res = ask(true);
   // a voice that won't take a speed is asked again at normal speed
   if (rate !== 1 && res.some(function (r) { return r.getResponseCode() === 400; })) res = ask(false);
-  const audio = [];
-  for (let i = 0; i < res.length; i++) {
+  for (let n = 0; n < res.length; n++) {
     let j = {};
-    try { j = JSON.parse(res[i].getContentText()); } catch (e) {}
-    if (res[i].getResponseCode() !== 200 || !j.audioContent) {
-      return { ok: false, error: 'google: ' + ((j.error && j.error.message) || ('error ' + res[i].getResponseCode())) };
+    try { j = JSON.parse(res[n].getContentText()); } catch (e) {}
+    if (res[n].getResponseCode() !== 200 || !j.audioContent) {
+      return { ok: false, error: 'google: ' + ((j.error && j.error.message) || ('error ' + res[n].getResponseCode())) };
     }
-    audio.push(j.audioContent);
+    audio[need[n]] = j.audioContent;
   }
-  return { ok: true, audio: audio };
+  // Save all keeps the copy right here. Reading a card doesn't wait for that: the app sends its copy afterwards (keepSpeech).
+  const put = {};
+  if (body.save && folder) need.forEach(function (i) {
+    if (driveError) return;
+    try { if (!put[names[i]]) putSpeech_(folder, names[i], Utilities.base64Decode(audio[i])); put[names[i]] = kept[i] = true; } catch (e) { driveError = String(e.message || e); }
+  });
+  return answer(room.month);
+}
+
+/* ---- Copies of the speech in the owner's own Drive (a private folder), so other devices get them without
+   asking Google's voices again. One MP3 per piece, named by the same fingerprint the app uses. ---- */
+const SPEECH_FOLDER = 'Words of Life speech';
+const SAVE_MONTH = 900000;   // characters a month for Save all, on all devices together (Google gives 1 million free)
+
+function speechName_(voice, rate, text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, voice + '|' + rate + '|' + text, Utilities.Charset.UTF_8)
+    .slice(0, 16).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+
+function speechFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const open = function () {
+    const id = props.getProperty('SPEECH_FOLDER');
+    if (!id) return null;
+    try { const f = DriveApp.getFolderById(id); return f.isTrashed() ? null : f; }
+    catch (e) { if (/not found|no item/i.test(String(e.message || e))) return null; throw e; }   // deleted for good
+  };
+  let f = open();
+  if (f) return f;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    f = open();   // another request may have just made it
+    if (!f) { f = DriveApp.createFolder(SPEECH_FOLDER); props.setProperty('SPEECH_FOLDER', f.getId()); }
+    return f;
+  } finally { lock.releaseLock(); }
+}
+
+function findSpeech_(folder, names) {
+  const out = {}, it = folder.searchFiles('(' + names.map(function (n) { return "title = '" + n + ".mp3'"; }).join(' or ') + ')');
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) out[f.getName().replace(/\.mp3$/, '')] = f; }
+  return out;
+}
+
+function putSpeech_(folder, name, bytes) { folder.createFile(Utilities.newBlob(bytes, 'audio/mpeg', name + '.mp3')); }
+
+// Characters sent to Google's voices this month (Pacific time, as Google bills), for every device. used: the
+// asking device's own count, so what it sent before this was counted here isn't lost. limit 0: no limit.
+function addChars_(n, used, limit) {
+  const props = PropertiesService.getScriptProperties(), m = Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    let was = {};
+    try { was = JSON.parse(props.getProperty('TTS_MONTH') || '{}'); } catch (e) {}
+    const now = Math.max(was.m === m ? Number(was.n) || 0 : 0, used && used.m === m ? Math.min(5e6, Number(used.n) || 0) : 0);
+    const ok = !limit || now + n <= limit, total = ok ? now + n : now;
+    if (was.m !== m || was.n !== total) props.setProperty('TTS_MONTH', JSON.stringify({ m: m, n: total }));
+    return { ok: ok, month: { m: m, n: total } };
+  } finally { lock.releaseLock(); }
+}
+
+/** Which pieces have a copy in Drive: their names, up to 2,000 at a time ("next" continues the list). */
+function speechList_(body) {
+  const it = body.next ? DriveApp.continueFileIterator(String(body.next)) : speechFolder_().getFiles();
+  const names = [], end = Date.now() + 20000;
+  while (it.hasNext() && names.length < 2000 && Date.now() < end) {
+    const m = /^([0-9a-f]{32})\.mp3$/.exec(it.next().getName());
+    if (m) names.push(m[1]);
+  }
+  return { ok: true, names: names, next: it.hasNext() ? it.getContinuationToken() : '' };
+}
+
+/** Takes copies of speech a device already has: items [{k: name, d: MP3 as base64}]. */
+function keepSpeech_(body) {
+  const items = (Array.isArray(body.items) ? body.items : []).slice(0, 8).filter(function (x) {
+    return x && /^[0-9a-f]{32}$/.test(x.k) && typeof x.d === 'string' && x.d.length > 100 && x.d.length < 3e6;
+  });
+  if (!items.length) return { ok: false, error: 'nothing to keep' };
+  const folder = speechFolder_(), found = findSpeech_(folder, items.map(function (x) { return x.k; }));
+  items.forEach(function (x) { if (!found[x.k]) { putSpeech_(folder, x.k, Utilities.base64Decode(x.d)); found[x.k] = true; } });
+  return { ok: true, kept: items.map(function (x) { return x.k; }) };
 }
