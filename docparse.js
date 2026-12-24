@@ -53,14 +53,14 @@ function parseDocText(raw) {
      - Father’s letter on June 19, 1978                                  → title
      - Father                                                            → just the author
    "–Father’s Letter #7: “Open this just before returning home at last.”–" starts a letter: what follows, up to the next
-   one, belongs to it. A "- Heading:" line above unquoted lines is that block's title (it ends at a blank line). */
+   one, belongs to it, and each letter is one entry with its notes in the doc's order (notes: [...]). A "- Heading:" line above unquoted lines is that block's title (it ends at a blank line). */
 const LONG_LETTER = /^[-–—\s]*(Father.?s Letter #\s?\d+)\s*:?\s*(.*)$/i;
 function parseLongQuotes(raw) {
   const all = String(raw || "").replace(/\r\n?/g, "\n").replace(/\u000b/g, "\n").split("\n").map(l => l.replace(INVIS, "").replace(/[ \t\u00a0]+/g, " ").trim());
   const cut = all.findIndex(l => DOC_CUTOFF.test(l));
   if (cut < 0) return [];
   const out = [], seen = new Set();
-  let buf = [], from = "", head = "", letter = "", about = "";
+  let buf = [], from = "", head = "", letter = null;
   // the outer quotation marks go, unless they only close partway through ("…word”. “None but…")
   const unquote = t => {
     const s = t.replace(/^[“"]/, "").replace(/[”"]$/, "").trim();
@@ -73,10 +73,10 @@ function parseLongQuotes(raw) {
       // “title” at the end of the source line (some lack a closing mark, or have a note such as "(Newer Translation)" after it)
       const m = !head && a.match(/^(.+?),?\s*“([^“]+?)[”"]?\.?\s*(\([^()]*\))?$/), bare = !head && Object.values(AUTHOR_NAMES).includes(a);
       const k = norm(text);
-      if (k && !seen.has(k)) {
+      if (k && (letter || !seen.has(k))) {   // a letter keeps every one of its notes
         seen.add(k);
-        out.push({
-          k, t: text, a, quoted: !head && text !== whole, letter, about,
+        (letter ? letter.notes : out).push({
+          k, t: text, a, quoted: !head && text !== whole,
           source: m ? m[1] + (m[3] ? " " + m[3] : "") : bare ? a : "", title: m ? m[2].replace(/\.$/, "").trim() : bare ? "" : a,
           lines: text.split("\n").map(l => { const r = l.match(/^\(([^()]*\d+:\d[^()]*)\)\s*(.+)$/); return r ? { r: r[1], t: r[2] } : { r: "", t: l }; })
         });
@@ -87,7 +87,7 @@ function parseLongQuotes(raw) {
   for (const l of all.slice(cut + 1)) {
     if (!l) { if (from || (head && buf.length)) emit(); continue; }
     const m = !buf.length && l.match(LONG_LETTER);
-    if (m) { emit(); letter = m[1]; about = m[2].replace(/^[-–—“"\s]+|[-–—”"\s]+$/g, ""); continue; }
+    if (m) { emit(); letter = { title: m[1], about: m[2].replace(/^[-–—“"\s]+|[-–—”"\s]+$/g, ""), notes: [] }; out.push(letter); continue; }
     if (/^[-–—―]\s*/.test(l)) {
       const s = l.replace(/^[-–—―]+\s*/, "");
       if (buf.length) from = from ? from + " " + s : s;
@@ -98,7 +98,16 @@ function parseLongQuotes(raw) {
     buf.push(l);
   }
   emit();
-  return out;
+  return out.filter(x => !x.notes || x.notes.length).map(x => {
+    if (!x.notes) return x;
+    // the source most of its notes share goes on top ("Christ Ahnsahnghong’s handwritten notes"); under each note is its
+    // title, with its own source when that's a different one ("… · recorded sermon")
+    const count = {}; for (const n of x.notes) count[n.source] = (count[n.source] || 0) + 1;
+    const source = Object.keys(count).sort((a, b) => count[b] - count[a])[0] || "";
+    const own = s => { const t = s.startsWith(source) ? s.slice(source.length) : s.replace(/^\S+ \S+[’']s /, ""); return t.replace(/[()]/g, "").trim().toLowerCase(); };
+    return { ...x, k: norm(x.title), source, a: source, t: x.notes.map(n => n.t).join("\n"),
+      lines: x.notes.flatMap(n => [...n.lines, { r: "", t: "", c: [n.title || n.a, n.source === source ? "" : own(n.source)].filter(Boolean).join(" · ") }]) };
+  });
 }
 /* Sermons doc: outlines, each starting with a title line that ends in a label with a dash,
    e.g. "Lord, to Whom Shall We Go? (1-19)", "Faith Is Salvation (Transcription-237)",

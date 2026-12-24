@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.11.2";
+const APP_VERSION = "1.12.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -205,7 +205,12 @@ window.addEventListener("online", () => { refresh(false); });
 function quoteMap(text) {
   const m = new Map(); let i = 0;
   for (const p of parseDocText(text)) m.set(p.k, { id: p.k, t: p.t, a: p.a, i: i++ });
-  for (const p of parseLongQuotes(text)) if (!m.has(p.k)) m.set(p.k, { id: p.k, long: true, x: true, t: p.t, a: p.a, quoted: p.quoted, book: p.source, chapter: p.letter, chapterN: "", lead: p.about, title: p.title, lines: p.lines, i: i++ });
+  // each of Father's letters is one card with all its notes, also the ones that are in the main list on their own
+  for (const p of parseLongQuotes(text)) if (!m.has(p.k)) {
+    m.set(p.k, { id: p.k, long: true, x: true, t: p.t, a: p.a, quoted: p.quoted, book: p.source, chapter: "", chapterN: "", lead: "", under: p.about, title: p.title, lines: p.lines, notes: p.notes, i: i++ });
+    // a note that was a favorite on its own card (1.11.0–1.11.2) makes its letter one
+    for (const n of p.notes || []) if (!m.has(n.k) && S.favs.delete(n.k)) { S.favs.add(p.k); saveFavs(); }
+  }
   return m;
 }
 function applyQuotes(text) {
@@ -367,7 +372,7 @@ function pickFont() {
 }
 const QUOTE_HTML = '<figure class="q"><blockquote class="q-text"></blockquote><figcaption class="q-meta"><span class="q-author"></span><span class="q-no"></span></figcaption></figure>';
 const SERMON_HTML = '<article class="s"><h2 class="s-title"></h2><div class="s-body"></div></article>';
-const EXCERPT_HTML = '<article class="s x"><div class="x-meta"><span class="x-book"></span><span class="x-chapter"></span></div><p class="x-lead"></p><h2 class="s-title"></h2><div class="s-body"></div></article>';
+const EXCERPT_HTML = '<article class="s x"><div class="x-meta"><span class="x-book"></span><span class="x-chapter"></span></div><p class="x-lead"></p><h2 class="s-title"></h2><p class="x-lead x-under"></p><div class="s-body"></div></article>';
 function fillCard(c) {
   const q = getQ(c.qid); if (!q) return;
   const el = c.el, type = q.s ? "sermon" : q.x ? "excerpt" : "quote";
@@ -397,6 +402,7 @@ function fillPanel(c, q) {
     const p = document.createElement("p"); p.className = "s-line";
     if (l.r) { const r = document.createElement("span"); r.className = "ref"; r.textContent = l.r; p.appendChild(r); }
     if (l.t) p.appendChild(document.createTextNode(l.t));
+    if (l.c) { p.className = "s-cite"; p.textContent = l.c; }
     body.appendChild(p);
   }
 }
@@ -408,6 +414,7 @@ function fillExcerpt(c, q) {
   // (a longer quote may have no letter, or only an author)
   for (const [cls, t] of [[".x-book", excerptBook(q)], [".x-chapter", excerptChapter(q)], [".s-title", q.title]]) { const n = c.el.querySelector(cls); n.textContent = t; n.hidden = !t; }
   const ld = c.el.querySelector(".x-lead"); ld.textContent = q.lead || ""; ld.hidden = !q.lead;
+  const un = c.el.querySelector(".x-under"); un.textContent = q.under || ""; un.hidden = !q.under;   // a letter's "Read this when…"
   fitSermon(c);
   if (!c.el.isConnected) requestAnimationFrame(() => fitSermon(c));
 }
@@ -668,7 +675,8 @@ function toggleFav(q, force) {
   saveFavs(); updateDock();
   toast(f ? "Added to favorites" : "Removed from favorites", 1300);
 }
-const quoteText = q => q.long ? `${q.quoted ? `“${q.t}”` : q.t}\n— ${q.a}` : q.x
+const longText = q => `${q.quoted ? `“${q.t}”` : q.t}\n— ${q.a}`;
+const quoteText = q => q.notes ? [q.title, q.under, "", q.notes.map(longText).join("\n\n")].join("\n") : q.long ? longText(q) : q.x
   ? [...(q.lead ? [q.lead] : []), q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title, `${excerptBook(q)} · ${excerptChapter(q)}`, "", ...q.lines.map(l => l.r || l.t)].join("\n")
   : q.s
   ? [q.title, ...q.lines.map(l => (l.r ? `(${l.r}) ` : "") + l.t)].join("\n")
@@ -697,8 +705,10 @@ function sayRef(r) {
 function spokenParts(q, max = 220) {
   const parts = [];
   if (q.long) {
-    if (q.title) parts.push(q.title);
-    for (const l of q.lines) { if (l.r) parts.push(sayRef(l.r) + "."); parts.push(l.t); }
+    // a letter is read straight through, without the notes' titles
+    if (q.title) parts.push(q.title.replace("#", "number "));
+    if (q.under) parts.push(q.under);
+    for (const l of q.lines) { if (l.r) parts.push(sayRef(l.r) + "."); if (l.t) parts.push(l.t); }
     if (q.book) parts.push(q.book);
   } else if (q.x) {
     if (q.lead) parts.push(q.lead);
@@ -1894,13 +1904,14 @@ function renderLibrary() {
   const sermons = S.mode === "sermons" && S.unlocked, excerpts = S.mode === "excerpts";
   const word = sermons ? "sermons" : excerpts ? "excerpts" : "quotes";
   $("#libTitle").textContent = sermons ? "Sermons" : excerpts ? "Excerpts" : "Library";
-  $("#libNoAuthor").hidden = sermons || excerpts;
-  if ((sermons || excerpts) && libFilter === "noa") libFilter = "all";
+  $("#libNoAuthor").hidden = $("#libLong").hidden = sermons || excerpts;
+  if ((sermons || excerpts) && ["noa", "long"].includes(libFilter)) { libFilter = "all"; drawLibFilter(); }
   let list = [...(sermons ? S.sermons : excerpts ? S.excerpts : S.quotes).values()];
   const total = list.length;
   if (libFilter === "fav") list = list.filter(isFav);
   if (libFilter === "noa") list = list.filter(q => !q.a);
-  if (qs) list = list.filter(q => norm(q.long ? [q.t, q.a, q.chapter, q.lead].join(" ") : q.x ? [q.book, q.chapter, q.lead, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
+  if (libFilter === "long") list = list.filter(q => q.long);   // the longer quotes and Father's letters
+  if (qs) list = list.filter(q => norm(q.long ? [q.title, q.under, q.t, q.a, ...q.lines.map(l => l.c || "")].join(" ") : q.x ? [q.book, q.chapter, q.lead, q.title, ...q.lines.map(l => l.r + " " + l.t)].join(" ")
     : q.s ? q.title + " " + q.lines.map(l => l.r + " " + l.t).join(" ") : q.t + " " + q.a).includes(qs));
   $("#libCount").textContent = qs || libFilter !== "all" ? `${fmt(list.length)} of ${fmt(total)} ${word}` : `${fmt(total)} ${word}, in your doc's order`;
   const box = $("#libList"); box.innerHTML = "";
@@ -1908,9 +1919,9 @@ function renderLibrary() {
   const frag = document.createDocumentFragment();
   for (const q of list.slice(0, libShown)) {
     const b = document.createElement("button"); b.className = "lib-row"; b.dataset.id = q.id;
-    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x && !q.long ? (q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title) : q.s ? q.title : q.t;
+    const t = document.createElement("span"); t.className = "t"; t.textContent = q.x && !q.long ? (q.title === "Chapter Introduction" ? "Chapter Introduction — " + q.chapter : q.title) : q.s || q.notes ? q.title : q.t;
     const a = document.createElement("span"); a.className = "a";
-    a.textContent = (q.x && !q.long ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
+    a.textContent = (q.x && !q.long ? `${q.book} · Chapter ${q.chapterN}` : q.s ? "Sermon" : (q.under || q.a || "No author")) + (S.hidden.has(q.id) ? " · hidden" : "");
     b.append(t, a); if (isFav(q)) b.insertAdjacentHTML("beforeend", HEART);
     frag.appendChild(b);
   }
@@ -1921,8 +1932,10 @@ function renderLibrary() {
 let searchT;
 $("#f-search").addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(() => { libShown = 80; renderLibrary(); }, 150); });
 $("#libMore").onclick = () => { libShown += 150; renderLibrary(); };
-[["#libAll", "all"], ["#libFav", "fav"], ["#libNoAuthor", "noa"]].forEach(([sel, v]) => $(sel).onclick = () => {
-  libFilter = v; ["#libAll", "#libFav", "#libNoAuthor"].forEach(s => $(s).setAttribute("aria-pressed", String(s === sel))); libShown = 80; renderLibrary();
+const LIB_FILTERS = [["#libAll", "all"], ["#libFav", "fav"], ["#libLong", "long"], ["#libNoAuthor", "noa"]];
+function drawLibFilter() { LIB_FILTERS.forEach(([s, v]) => $(s).setAttribute("aria-pressed", String(v === libFilter))); }
+LIB_FILTERS.forEach(([sel, v]) => $(sel).onclick = () => {
+  libFilter = v; drawLibFilter(); libShown = 80; renderLibrary();
 });
 $("#libList").addEventListener("click", e => {
   const row = e.target.closest(".lib-row"); if (!row) return;
