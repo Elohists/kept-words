@@ -1,7 +1,7 @@
 /* Words of Life — service worker: makes the app open with no internet.
    Bump VERSION whenever any app file changes so phones pick up the new files. */
-const VERSION = "kw-1.12.0";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "docparse.js", "bible.js", "manifest.webmanifest",
+const VERSION = "kw-1.13.0";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "painter.js", "paint-worker.js", "docparse.js", "bible.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const RUNTIME = "kw-runtime";
 const PHOTOS = "kw-photos";
@@ -39,12 +39,23 @@ self.addEventListener("fetch", e => {
     }))));
     return;
   }
-  // app files: try the network first so updates arrive, fall back to the saved copy offline
+  // app files: this version's saved copy, so the app opens without waiting for the internet. A new version arrives
+  // as a whole: the browser sees that this file (VERSION) changed, installs the new set, and app.js reloads.
+  // That's why VERSION must be bumped with every change. Anything not saved comes from the network.
   if (url.origin === location.origin) {
-    e.respondWith(fetch(req, { cache: "no-cache" }).then(res => {
-      if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
-      return res;
-    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match("index.html"))));
+    e.respondWith((async () => {
+      const c = await caches.open(VERSION), saved = await c.match(req, { ignoreSearch: true });
+      if (saved) return saved;
+      try {
+        const res = await fetch(req, { cache: "no-cache" });
+        if (res.ok) c.put(req, res.clone());
+        return res;
+      } catch (err) {
+        const any = await caches.match(req, { ignoreSearch: true }) || (req.mode === "navigate" && await caches.match("index.html"));
+        if (any) return any;
+        throw err;
+      }
+    })());
     return;
   }
   // fonts: saved copy first

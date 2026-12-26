@@ -6,7 +6,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "1.12.0";
+const APP_VERSION = "1.13.0";
 // public half of the notification signing key; the private half is a GitHub secret (VAPID_PRIVATE_KEY)
 const VAPID_PUBLIC = "BBAwooJ8Jzujy0fpCuCps1YyIE0aIaeAS2H8fawmGUpYjWLUONTyV3tOKAjhF56P4EDaUy-6V-q-dwyEj5AnZlA";
 
@@ -151,9 +151,10 @@ function errText(e) {
   return "Couldn't reach your Google Doc. Check your connection and try Refresh.";
 }
 function acceptDoc(j) {
+  const same = S.quotes.size > 0 && !!S.doc && S.doc.text === (j.text || "");   // nothing new: the feed is left as it is
   S.doc = { text: j.text || "", name: j.name || "", url: j.url || "", at: Date.now() };
   if (!store.set("doc", S.doc)) console.warn("Couldn't cache the doc on this device");
-  applyQuotes(S.doc.text);
+  if (!same) applyQuotes(S.doc.text);
 }
 async function refresh(manual) {
   if (!S.src || S.loading) return;
@@ -236,7 +237,7 @@ function mergeIntoFeed(before, now) {
     fillCard(c);
   });
   if (cards.length - current < 4) appendCards(4);
-  updateDock();
+  updateDock(); schedule();
   if ($("#sheetLibrary").open) renderLibrary();
 }
 /* the service worker picks notification quotes from this copy, so hidden quotes stay out of notifications */
@@ -277,9 +278,29 @@ const idb = (() => {
 async function loadPhotos() {
   try {
     const rows = (await idb.all()) || [];
-    S.photos.forEach(p => URL.revokeObjectURL(p.url));
-    S.photos = rows.sort((a, b) => a.c - b.c).map(r => ({ id: r.id, url: URL.createObjectURL(r.blob) }));
+    S.photos.forEach(p => p.url && URL.revokeObjectURL(p.url));
+    const th = new Map(store.get("photoThumbs", []).map(t => [t.id, t.th]));
+    S.photos = rows.sort((a, b) => a.c - b.c).map(r => ({ id: r.id, url: URL.createObjectURL(r.blob), th: th.get(r.id) || "" }));
+    setTimeout(makeThumbs, 1500);
   } catch (e) { console.warn("photos", e); S.photos = []; }
+}
+
+// a very small copy of each photo (~1 KB), kept in localStorage: the next time the app opens it knows its photos at
+// once and shows these while the real ones are opened and decoded
+let thumbing = false;
+async function makeThumbs() {
+  if (thumbing) return; thumbing = true;
+  try {
+    for (const p of S.photos.filter(p => !p.th)) {
+      const img = new Image(); img.src = p.url;
+      try { await img.decode(); } catch { continue; }
+      const k = document.createElement("canvas"); k.width = 36; k.height = Math.max(8, Math.round(36 * img.naturalHeight / img.naturalWidth));
+      const x = k.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, k.width, k.height);
+      p.th = k.toDataURL("image/jpeg", .7);
+      await new Promise(r => setTimeout(r, 120));   // one at a time, in the gaps
+    }
+    store.set("photoThumbs", S.photos.filter(p => p.th).map(p => ({ id: p.id, th: p.th })));
+  } finally { thumbing = false; }
 }
 
 /* ============ feeds: one per tab, side by side ============ */
@@ -530,63 +551,143 @@ function resetFeed() {
   else if (!S.quotes.size) lead = S.error ? "error" : "loading";
   if (lead) { const c = introCard(lead); cards.push(c); feed.appendChild(c.el); io.observe(c.el); }
   if (deck.length && deck[0] === openFirst) { openFirst = null; const first = drawId(); const c = makeCard(first); cards.push(c); feed.appendChild(c.el); io.observe(c.el); }
+  // the first card on its own first, so it's on screen as soon as possible; topUp adds the rest
   if (lead === "connect") appendCards(5);
-  else if (!lead) appendCards(6);
+  else if (!lead && cards.length < 2) appendCards(2 - cards.length);
   feed.scrollTop = 0;
   updateDock(); schedule();
+  const v = view; topT = setTimeout(() => { if (view === v) topUp(); }, 60);
 }
 
-/* background rendering — only near the current card */
-const SCALE = Math.min(window.devicePixelRatio || 1, 1.5);
-const queue = new Set(); let busy = false;
+/* ---- backgrounds: ready before you get there (1.13.0) ----
+   A card near the current one first gets a tiny preview of its picture (.mini: the same scene painted a few dozen
+   pixels wide, or the photo's saved thumbnail), so even the fastest swipe never lands on an empty card. The real
+   picture follows, up to AHEAD cards ahead: photos are decoded by the browser, painted scenes and paper by
+   paint-worker.js. Where workers can't paint (iOS before 16.4), the main thread does it between swipes. */
+const SCALE = Math.min(window.devicePixelRatio || 1, 1.5), AHEAD = 5;
+const queue = new Set(); let pumpT = 0, jobN = 0;
+const painters = { all: [], jobs: new Map(), off: typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined" };
+function paintersFailed(why) {
+  if (painters.off) return;
+  console.warn("painting on the main thread:", why);
+  painters.off = true; painters.all.forEach(w => w.terminate()); painters.all = [];
+  const cs = [...painters.jobs.values()].map(j => { clearTimeout(j.timer); return j.c; }); painters.jobs.clear();
+  cs.forEach(c => { c.painted = false; c.job = 0; queue.add(c); }); pump();
+}
+function painter() {   // the least busy of two workers
+  if (painters.off) return null;
+  try {
+    while (painters.all.length < 2) {
+      const w = new Worker("paint-worker.js"); w.load = 0;
+      w.onmessage = e => painted(w, e.data); w.onerror = e => { e.preventDefault && e.preventDefault(); paintersFailed(e.message || "worker error"); };
+      painters.all.push(w);
+    }
+  } catch (e) { paintersFailed(e); return null; }
+  return painters.all[0].load <= painters.all[1].load ? painters.all[0] : painters.all[1];
+}
+function painted(w, d) {
+  if (d.fail) { paintersFailed(d.fail); return; }
+  w.load--;
+  const j = painters.jobs.get(d.id); painters.jobs.delete(d.id);
+  if (j) clearTimeout(j.timer);
+  if (j && j.c.job === d.id) {
+    const cv = document.createElement("canvas"); cv.width = d.bmp.width; cv.height = d.bmp.height;
+    cv.getContext("2d").drawImage(d.bmp, 0, 0);
+    if (j.c.kind !== "paper") setScrim(j.c, d.lum);
+    showBg(j.c, cv);
+  }
+  d.bmp.close(); pump();
+}
+const setScrim = (c, lum) => c.el.style.setProperty("--scrim", String(Math.min(.62, Math.max(.22, .18 + lum * .6)).toFixed(2)));
+function showBg(c, el) {
+  el.classList.add("bg", "fade");
+  const m = c.mini; c.bgEl = el; c.job = 0;
+  if (m) { m.after(el); c.mini = null; setTimeout(() => m.remove(), 350); } else c.el.prepend(el);
+}
+function showMini(c) {
+  if (c.mini || c.bgEl || c.kind === "paper") return;   // paper cards have a paper-coloured base
+  let m;
+  if (c.kind === "photo") {
+    const p = S.photos.find(x => x.id === c.photo.own); if (!p || !p.th) return;
+    m = document.createElement("img"); m.alt = ""; m.src = p.th; c.el.style.setProperty("--scrim", ".44");
+  } else {
+    m = document.createElement("canvas"); m.width = 44; m.height = Math.round(44 * (window.innerHeight / window.innerWidth || 2));
+    try { setScrim(c, paint(m, c.seed, c.scene)); } catch { return; }
+  }
+  m.className = "bg mini"; c.mini = m; c.el.prepend(m);
+}
 function ensureBg(c) {
   if (c.painted) return;
+  showMini(c);
   c.painted = true;
-  const w = c.el.clientWidth || window.innerWidth, h = c.el.clientHeight || window.innerHeight;
+  const job = c.job = ++jobN;
   if (c.kind === "photo" && c.photo) {
-    const img = document.createElement("img");
-    img.className = "bg fade"; img.alt = ""; img.decoding = "async";
-    img.onerror = () => { img.remove(); c.kind = "paint"; c.scene = chooseScene(rng(c.seed), ""); c.painted = false; ensureBg(c); };
-    const p = S.photos.find(x => x.id === c.photo.own); if (!p) { img.onerror(); return; }
-    img.src = p.url;
+    const p = S.photos.find(x => x.id === c.photo.own);
+    if (p && !p.url) { c.painted = false; c.job = 0; return; }   // the photos are still being opened: schedule() runs again after
+    const toPaint = () => { if (c.job !== job) return; releaseBg(c); c.kind = "paint"; c.scene = chooseScene(rng(c.seed), ""); ensureBg(c); };
+    if (!p) { toPaint(); return; }
+    const img = new Image(); img.alt = ""; img.decoding = "async"; img.src = p.url; c.bgEl = img;
     c.el.style.setProperty("--scrim", ".44");
-    c.el.prepend(img); c.bgEl = img;
+    const show = () => { if (c.job === job) showBg(c, img); };
+    // shown once it's decoded, so it never arrives in strips or holds up a swipe
+    img.decode ? img.decode().then(show, () => { img.complete && img.naturalWidth ? show() : toPaint(); }) : (img.onload = show, img.onerror = toPaint);
     return;
   }
-  const cv = document.createElement("canvas");
-  cv.className = "bg";
-  const scale = c.kind === "paper" ? 1 : SCALE;
-  cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
-  if (c.kind === "paper") {
-    try { paintPaper(cv, c.seed); } catch (e) { console.error(e); }
-    if (c !== cards[current]) cv.classList.add("fade");
-    c.el.prepend(cv); c.bgEl = cv;
+  const paper = c.kind === "paper", scale = paper ? 1 : SCALE;
+  const w = Math.round((c.el.clientWidth || window.innerWidth) * scale), h = Math.round((c.el.clientHeight || window.innerHeight) * scale);
+  const wk = painter();
+  if (wk) {
+    wk.load++;
+    // a worker that never answers (twice: the first time may just be the phone waking up) is given up on
+    const wait = again => setTimeout(() => { const j = painters.jobs.get(job); if (!j) return; if (again) j.timer = wait(false); else paintersFailed("no answer"); }, 5000);
+    painters.jobs.set(job, { c, timer: wait(true) });
+    wk.postMessage({ id: job, seed: c.seed, scene: c.scene, w, h, paper });
     return;
   }
-  let lum = .4;
-  try { lum = paint(cv, c.seed, c.scene); } catch (e) { console.error(e); }
-  c.el.style.setProperty("--scrim", String(Math.min(.62, Math.max(.22, .18 + lum * .6)).toFixed(2)));
-  if (c !== cards[current]) cv.classList.add("fade");
-  c.el.prepend(cv); c.bgEl = cv;
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  try { if (paper) paintPaper(cv, c.seed); else setScrim(c, paint(cv, c.seed, c.scene)); } catch (e) { console.error(e); }
+  showBg(c, cv);
 }
 function releaseBg(c) {
-  if (!c.painted) return;
+  if (c.mini) { c.mini.remove(); c.mini = null; }
   if (c.bgEl) { if (c.bgEl.tagName === "CANVAS") c.bgEl.width = c.bgEl.height = 0; c.bgEl.remove(); }
-  c.bgEl = null; c.painted = false;
+  c.bgEl = null; c.painted = false; c.job = 0;   // a picture still being painted for it is thrown away when it comes
 }
 function schedule() {
-  cards.forEach((c, i) => { const d = i - current; if (d >= -1 && d <= 2) { if (!c.painted) queue.add(c); } else if (d < -3 || d > 5) { queue.delete(c); releaseBg(c); } });
-  if (!busy) pump();
+  cards.forEach((c, i) => {
+    const d = i - current;
+    if (d >= -2 && d <= AHEAD) { if (!c.painted) { showMini(c); queue.add(c); } }
+    else if (d < -4 || d > AHEAD + 3) { queue.delete(c); if (c.painted || c.mini) releaseBg(c); }
+  });
+  pump();
 }
 function pump() {
-  if (!queue.size) { busy = false; return; }
-  busy = true;
-  // hold off while a swipe is moving
-  if (Date.now() - lastScroll < 180) { setTimeout(pump, 120); return; }
-  const next = [...queue].sort((a, b) => Math.abs(cards.indexOf(a) - current) - Math.abs(cards.indexOf(b) - current))[0];
-  queue.delete(next);
-  if (cards.includes(next)) ensureBg(next);
-  requestAnimationFrame(() => setTimeout(pump, 16));
+  clearTimeout(pumpT);
+  while (queue.size) {
+    // the current card first, then the ones ahead, then the ones behind
+    const far = c => { const d = cards.indexOf(c) - current; return d < 0 ? .5 - d * 2 : d; };
+    const next = [...queue].sort((a, b) => far(a) - far(b))[0], photo = next.kind === "photo";
+    if (!cards.includes(next)) { queue.delete(next); continue; }
+    if (!photo && !painters.off && painters.all.length && Math.min(...painters.all.map(w => w.load)) >= 1) return;   // carries on when a worker is free
+    if (!photo && painters.off) {
+      // painting here would stutter a moving swipe
+      if (Date.now() - lastScroll < 180) { pumpT = setTimeout(pump, 90); return; }
+      queue.delete(next); ensureBg(next); pumpT = setTimeout(pump, 30); return;
+    }
+    queue.delete(next); ensureBg(next);
+  }
+}
+// keep enough cards ahead for a run of quick swipes; built a few at a time, so no swipe waits for all of them
+let topT = 0;
+function topUp() {
+  clearTimeout(topT);
+  const v = view, left = cards.length - 1 - current, panel = hasPanel(cards[current] || {}), n = cards.length;
+  if (left >= (panel ? 5 : 8) || !cards.some(c => c.qid)) return;
+  // panels are measured to fit their text: with some in hand, that waits until the swipe has settled
+  if (panel && left > 2 && Date.now() - lastScroll < 180) { topT = setTimeout(() => { if (view === v) topUp(); }, 90); return; }
+  appendCards(panel ? 1 : 2);
+  if (cards.length === n) return;
+  schedule(); topT = setTimeout(() => { if (view === v) topUp(); }, 25);
 }
 function onIntersect(v, entries) {
   for (const e of entries) {
@@ -606,11 +707,11 @@ function whenSettled(fn) {
 function onCurrent() {
   updateDock();
   const pc = cards[current]; if (pc && pc.qid) store.set("place", { m: view.m, id: pc.qid, at: Date.now() });
+  topUp(); schedule();
   whenSettled(() => {
     const cc = cards[current];
     if (cc && hasPanel(cc) && cc.el.querySelector(".s") && Math.abs((cc.fitH || 0) - cc.el.querySelector(".s").clientHeight) > 1) fitSermon(cc);
-    if (cards.length - current < 4 && cards.some(c => c.qid)) appendCards(cc && hasPanel(cc) ? 3 : 6);
-    schedule();
+    topUp();
   });
 }
 function curQuote() { const c = cards[current]; return c && c.qid ? getQ(c.qid) : null; }
@@ -882,7 +983,14 @@ async function voiceKey(voice, rate, text) {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(voice + "|" + rate + "|" + text)));
   return new URL("voice-cache/" + [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("") + ".mp3", location.href).href;
 }
-const voiceIndex = () => store.get("voiceIdx", {});   // key -> [last played, bytes]
+// key -> [last played, bytes]. With everything saved it's most of a megabyte, so it's read once and written at most
+// every 1.5 s (and when the app is left)
+let vIdx = null, vIdxT = 0;
+const voiceIndex = () => vIdx || (vIdx = store.get("voiceIdx", {}));
+function writeVoiceIndex() { clearTimeout(vIdxT); vIdxT = 0; if (vIdx) store.set("voiceIdx", vIdx); }
+function saveVoiceIndex() { if (document.visibilityState === "hidden") writeVoiceIndex(); else if (!vIdxT) vIdxT = setTimeout(writeVoiceIndex, 1500); }
+document.addEventListener("visibilitychange", () => { if (vIdxT && document.visibilityState === "hidden") writeVoiceIndex(); });
+window.addEventListener("pagehide", () => { if (vIdxT) writeVoiceIndex(); });
 const voiceSaved = () => Object.values(voiceIndex()).reduce((a, v) => a + v[1], 0);
 function voiceUsed(keys, sizes) {
   const idx = voiceIndex(), now = Date.now();
@@ -894,7 +1002,7 @@ function voiceUsed(keys, sizes) {
     if (total <= VOICE_CACHE_MAX * .9) break;
     total -= v[1]; delete idx[k]; gone.push(k);
   }
-  store.set("voiceIdx", idx);
+  saveVoiceIndex();
   if (gone.length) caches.open(VOICE_CACHE).then(c => gone.forEach(k => c.delete(k))).catch(() => {});
 }
 // Characters sent to Google this month (Google bills by the month, Pacific time). Saving everything stops
@@ -923,7 +1031,7 @@ const toBase64 = blob => new Promise((yes, no) => { const r = new FileReader(); 
 async function driveKeep(names) {
   const cache = await caches.open(VOICE_CACHE), items = [], lost = [];
   for (const k of names) { const r = await cache.match(keyOf(k)); if (r) items.push({ k, d: await toBase64(await r.blob()) }); else lost.push(k); }
-  if (lost.length) { const idx = voiceIndex(); lost.forEach(k => delete idx[keyOf(k)]); store.set("voiceIdx", idx); }
+  if (lost.length) { const idx = voiceIndex(); lost.forEach(k => delete idx[keyOf(k)]); saveVoiceIndex(); }
   if (items.length) await postScript({ action: "keepSpeech", items });
   return items.map(x => x.k);
 }
@@ -1239,7 +1347,7 @@ function fillVoices() {
 if (speech) speech.addEventListener ? speech.addEventListener("voiceschanged", fillVoices) : (speech.onvoiceschanged = fillVoices);
 // how Google's voice is doing, under the voice list
 function drawCloud() {
-  const n = $("#naturalNote"); if (!n) return;
+  const n = $("#naturalNote"); if (!n || !$("#sheetSettings").open) return;   // drawn when Settings opens
   const saved = voiceSaved();
   $("#voiceLog").hidden = !chosenCloud() || (!cloudLog.length && !saved);
   $("#voiceLogText").textContent = [`Speech saved on this phone: ${(saved / 1e6).toFixed(1)} MB`,
@@ -1335,7 +1443,7 @@ async function saveAllRun() {
     for (const m of ["q", "x"]) {
       if (!SA.on) break;
       if (m === "x" && !S.excerpts.size) { SA.msg = "Getting the excerpts…"; drawSaveAll(); await refreshExcerpts(false); SA.msg = ""; }
-      const list = saveLists()[m], idx = voiceIndex();
+      const list = saveLists()[m], idx = { ...voiceIndex() };
       SA.total[m] = list.length; SA.done[m] = 0; drawSaveAll();
       // two requests in flight, five pieces each; a card counts as done when all its pieces are in
       let i = 0;
@@ -1591,7 +1699,7 @@ function showTab(m, ms = 340) {
     updateTabs(); updateCount();
   } else if (!view.built) resetFeed();
   placeTrack(0, ms);
-  updateDock(); schedule();
+  updateDock(); schedule(); topUp();
   if (m === "sermons") {
     if (!S.unlocked) askPin(() => showTab("sermons", 0));
     else if (!S.sermons.size) refreshSermons(false);
@@ -2018,7 +2126,7 @@ $("#notifToggle").onclick = () => (store.get("notif", {}).on && Notification.per
 }));
 
 /* settings */
-function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoices(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); drawSaveAll(); countSaved(); }
+function openSettings() { syncSettings(); renderPhotos(); fillHours(); fillVoices(); renderNotif(); openSheet($("#sheetSettings")); renderSync(); drawCloud(); }
 function renderSync() {
   if (!$("#sheetSettings").open) return;
   const note = $("#syncNote"), btn = $("#syncNow"), open = $("#openDoc");
@@ -2084,7 +2192,7 @@ function renderPhotos() {
   for (const p of S.photos) {
     const d = document.createElement("div"); d.className = "ph";
     d.innerHTML = `<img alt=""><button aria-label="Remove photo">${ICON_X}</button>`;
-    d.querySelector("img").src = p.url;
+    d.querySelector("img").src = p.url || p.th;
     d.querySelector("button").onclick = async ev => {
       const b = ev.currentTarget;
       if (!b.classList.contains("armed")) { b.classList.add("armed"); b.setAttribute("aria-label", "Tap again to remove"); setTimeout(() => b.classList.remove("armed"), 3000); return; }
@@ -2126,10 +2234,15 @@ if (!takeHashQuote() && !openFirst) {
   const place = store.get("place", null);
   if (place && Date.now() - place.at < 15 * 60e3 && place.m === S.mode) openFirst = place.id;
 }
+// photos known from last time (their thumbnails), so the first card can have one straight away
+if (S.bg !== "painted") S.photos = store.get("photoThumbs", []).map(t => ({ id: t.id, th: t.th, url: "" }));
+const knewPhotos = S.photos.length > 0;
 updateCount(); resetFeed(); placeTrack(0, 0);
 if (S.mode === "sermons" && !S.unlocked) setTimeout(() => askPin(() => showTab("sermons", 0)), 300);
-// photos load after the first screens are built, so give those screens a fresh pick once they're in
+// the photos themselves are opened after the first screen is built
 loadPhotos().then(() => {
+  if (knewPhotos) { eachView(schedule); return; }
+  // (not known yet: give the first screens a fresh pick once they're in)
   if (!S.photos.length) return;
   // photos added before version 1.0.4 left the style on Painted; switch unless Painted was picked on purpose
   if (S.bg === "painted" && store.get("bg", null) === null) { S.bg = "photos"; store.set("bg", "photos"); }
@@ -2137,9 +2250,11 @@ loadPhotos().then(() => {
 });
 refresh(false);
 // sermons come from IndexedDB right away; the doc itself is checked when Sermons is unlocked
-loadSermonsCache();
+// (reading these two big docs takes a moment, so a tab that isn't on screen waits until the first card is)
+const afterFirst = m => new Promise(r => setTimeout(r, S.mode === m ? 0 : 900));
+afterFirst("sermons").then(loadSermonsCache);
 // excerpts come from IndexedDB right away; the docs are checked a moment after the quotes
-loadExcerptsCache().then(() => setTimeout(() => refreshExcerpts(false), 2500));
+afterFirst("excerpts").then(loadExcerptsCache).then(() => setTimeout(() => refreshExcerpts(false), 2500));
 document.fonts && document.fonts.ready.then(() => eachView(() => cards.forEach(c => { if (hasPanel(c)) fitSermon(c); })));
 
 // check the doc again when the app comes back to the foreground after a while
@@ -2150,7 +2265,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && Date.now() - lastCheck > 10 * 60e3) { lastCheck = Date.now(); refresh(false); setTimeout(() => refreshExcerpts(false), 2500); }
 });
 let rz;
-window.addEventListener("resize", () => { placeTrack(0, 0); clearTimeout(rz); rz = setTimeout(() => { cards.forEach(c => { if (c.qid) fillCard(c); releaseBg(c); }); schedule(); }, 250); });
+window.addEventListener("resize", () => { placeTrack(0, 0); clearTimeout(rz); rz = setTimeout(() => { cards.forEach(c => { if (c.qid) fillCard(c); if (c.painted || c.mini) releaseBg(c); }); schedule(); }, 250); });
 // a long sermon's fade goes away once it's scrolled to the end (scroll events don't bubble, so listen while capturing)
 track.addEventListener("scroll", e => {
   if (e.target.classList && e.target.classList.contains("feed")) { lastScroll = Date.now(); return; }
@@ -2166,9 +2281,15 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
   // when a new version takes over, reload: right away if the app just opened, otherwise the next time it comes back
   const openedAt = Date.now(); let pendingReload = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (Date.now() - openedAt < 8000) location.reload(); else pendingReload = true;
+    if (Date.now() - openedAt < 8000 && !speaking && !SA.on) location.reload(); else pendingReload = true;
   });
-  document.addEventListener("visibilitychange", () => { if (pendingReload && document.visibilityState === "visible") location.reload(); });
+  // the app opens from its saved copy (sw.js), so ask for a newer one now and then when it's been open a while
+  let asked = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (pendingReload && !speaking && !SA.on) { location.reload(); return; }   // never in the middle of reading or saving
+    if (Date.now() - asked > 30 * 60e3) { asked = Date.now(); navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {}); }
+  });
 }
 $("#updateNow").onclick = async () => {
   const b = $("#updateNow"); b.textContent = "Checking…"; b.disabled = true;

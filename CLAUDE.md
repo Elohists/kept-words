@@ -62,9 +62,15 @@ Read README.md first for the architecture and the owner's setup.
 ## Settings sheet
 - Kept short (the owner found it cluttered): sections Look (background, lettering; the photo strip shows only for Mix / My photos), Reading aloud, Notifications, Your docs (one row per doc with a refresh icon that spins while loading, plus Hidden), then the version. Notes are one line; don't add long explanations back. Tapping the version shows the screen measurements.
 
+## Speed (1.13.0; the owner found pictures late when swiping fast, and opening slow)
+- **Backgrounds are ready ahead of the swipe** (`schedule`, `pump`, `ensureBg` in app.js): up to `AHEAD` = 5 cards ahead, painted in two workers (`paint-worker.js`, same `painter.js`, OffscreenCanvas); photos are decoded before they're shown. Every card first gets a tiny preview (`showMini`, `.bg.mini`: the same scene 44 px wide, or the photo's thumbnail), so no swipe lands on an empty card. Without worker painting (iOS before 16.4, or a worker error) the main thread paints between swipes as before.
+- `topUp` keeps 8 cards ahead (5 for panels), a few at a time. At opening only the first cards are built; the excerpts and sermons texts are read 0.9 s later unless their tab is open.
+- Photo thumbnails (~1 KB each) are in `kw.photoThumbs`, so the first card has a photo at once. An unchanged quotes doc doesn't rebuild the feed (`acceptDoc`). The saved-speech index is kept in memory (`voiceIndex`) and written at most every 1.5 s: change it only through `voiceIndex()` + `saveVoiceIndex()`.
+- Measured in Chromium with a 4× slower processor and 0.4 s per file: opening 1.2 s → 0.3 s; 30 swipes at 350 ms: 15–19 empty cards → 0.
+
 ## Making a change
 - `docparse.js` is shared by the app (browser) and `scripts/notify.cjs` (Node). Keep it plain JS that works in both.
-- **Bump `VERSION` in `sw.js` (and `APP_VERSION` in `app.js`) on every change to app files**, or phones keep serving the old copy.
+- **Bump `VERSION` in `sw.js` (and `APP_VERSION` in `app.js`) on every change to app files**, or phones keep serving the old copy. Since 1.13.0 the service worker serves app files **from the saved copy first** (so the app opens without waiting for the internet): without the bump, a change never reaches a phone. A new file also goes in `SHELL`. An update shows on the opening after it's published, or a few seconds into it (`controllerchange` reloads within 8 s, never while reading aloud or saving).
 - If `apps-script/Code.gs` changes, the owner has to paste it into Apps Script and deploy a new version (README step 1). Say so clearly; nothing else updates it.
 - Painted backgrounds are drawn by `painter.js` from a seed (8 scene types). Photos are only the owner's own (IndexedDB). Online photos were removed: the random photo service can't be limited to nature.
 - Test by serving the folder (`python3 -m http.server`) and faking the script in Playwright with `page.route('https://script.google.com/**', …)`, answering `{ok, name, url, text}`.

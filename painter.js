@@ -229,15 +229,15 @@ const SCENES = {
       const base = hor + t * H * .36 - H * .01;
       const amp = H * (.02 + t * .05), f1 = 1 + r() * 2, f2 = 2 + r() * 4, ph = r() * 9, ph2 = r() * 9;
       const yAt = px => base - amp * (Math.sin(px / W * Math.PI * f1 + ph) + .45 * Math.sin(px / W * Math.PI * f2 + ph2));
-      x.beginPath(); x.moveTo(0, H);
-      for (let px = 0; px <= W; px += 3) x.lineTo(px, yAt(px));
+      x.beginPath(); x.moveTo(0, H);   // (the crest runs past the right edge, or a dark strip shows there)
+      for (let px = 0; px < W + 3; px += 3) x.lineTo(px, yAt(px));
       x.lineTo(W, H); x.closePath();
       const g = x.createLinearGradient(0, base - amp * 1.5, 0, base + H * .2);
       const lit = mix(mix(sand, P[3], .35), dark, t * .35), shade = mix(sand, dark, .45 + t * .4);
       g.addColorStop(0, rgba(lit)); g.addColorStop(1, rgba(shade));
       x.fillStyle = g; x.fill();
       x.strokeStyle = rgba(mix(lit, [255, 255, 255], .35), .5); x.lineWidth = Math.max(1, W / 500);
-      x.beginPath(); for (let px = 0; px <= W; px += 3) px ? x.lineTo(px, yAt(px)) : x.moveTo(px, yAt(px)); x.stroke();
+      x.beginPath(); for (let px = 0; px < W + 3; px += 3) px ? x.lineTo(px, yAt(px)) : x.moveTo(px, yAt(px)); x.stroke();
       band(x, W, base - H * .02, base + H * .06, P[2], .18 * (1 - t), 0);
     }
   },
