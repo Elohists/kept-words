@@ -221,6 +221,7 @@ const SCENES = {
     const P = pick(r, [DAY[0], DAY[2], DAY[4], DAY[6], DAY[7], DAY[8]]);
     const hor = H * (.5 + r() * .1);
     skyGrad(x, W, hor + 2, P[0], P[1], P[2]);
+    x.fillStyle = rgba(P[2]); x.fillRect(0, hor, W, H * .08);   // where the first dune dips below the horizon, sky shows, not the bare card
     sun(x, W * (.2 + r() * .6), hor - H * (.02 + r() * .1), W * (.05 + r() * .03), P[3], W);
     const sand = mix(hx("#e2a46b"), P[2], .35), dark = mix(hx("#5a2a17"), P[5], .5);
     const L = 5;
@@ -245,6 +246,7 @@ const SCENES = {
     const P = pick(r, DAY);
     const hor = H * (.7 + r() * .1);
     skyGrad(x, W, hor, P[0], P[1], P[2], .55);
+    x.fillStyle = rgba(P[2]); x.fillRect(0, hor, W, H * .08);   // (sky below the horizon too, where the first hill dips)
     const sx = W * (.2 + r() * .6), sy = hor - H * (.04 + r() * .1);
     sun(x, sx, sy, W * (.04 + r() * .03), P[3], W);
     const puff = (cx, cy, rr, c, a) => {
